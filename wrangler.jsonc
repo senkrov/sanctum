@@ -1,0 +1,59 @@
+{
+  "name": "sanctum",
+  "main": "./worker.js",
+  "compatibility_date": "2026-12-23",
+  "workers_dev": false,
+  "preview_urls": false,
+  "dev": {
+    "ip": "100.105.199.120",
+    "port": 8788,
+    "host": "100.105.199.120"
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"],
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "sanctum-db",
+      "database_id": "f24741f0-d96d-46a8-9717-62074bbf075c",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "LOBBY_ROOMS",
+        "class_name": "SanctumLobbyRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["SanctumLobbyRoom"]
+    }
+  ],
+  // Target production custom domain: sanctum.senkrov.com
+  "routes": [
+    {
+      "pattern": "sanctum.senkrov.com",
+      "custom_domain": true
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  }
+}

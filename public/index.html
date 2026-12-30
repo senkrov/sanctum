@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#09060d" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="description" content="SANCTUM — 1–4 player 2D pixel-art dark fantasy endless arena wave survival." />
+  <meta property="og:title" content="SANCTUM" />
+  <meta property="og:description" content="1–4 player 2D pixel-art dark fantasy endless arena wave survival." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://sanctum.senkrov.com/" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="SANCTUM" />
+  <meta name="twitter:description" content="1–4 player 2D pixel-art dark fantasy endless arena wave survival." />
+  <title>SANCTUM</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="preload" href="/assets/pixel.ttf" as="font" type="font/ttf" crossorigin />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="game-canvas"></canvas>
+    <canvas id="postfx-canvas" class="postfx-canvas hidden" aria-hidden="true"></canvas>
+
+    <!-- Subtle Vignette & Damage Pulse -->
+    <div id="vignette-overlay" class="overlay-fx"></div>
+    <div id="flash-overlay" class="overlay-fx"></div>
+
+    <!-- Pixel-Art In-Game HUD -->
+    <header id="hud" class="hidden">
+      <div class="hud-left" id="hud-left">
+        <div class="px-bar-row hp-row" id="hp-row">
+          <div class="px-bar hp-track" id="hp-track" aria-label="Vitality">
+            <div id="hp-trail" class="px-bar-fill hp-trail-fill"></div>
+            <div id="hp-fill" class="px-bar-fill hp-main-fill"></div>
+            <div id="hp-segments" class="hp-segments" aria-hidden="true">
+              <span class="hp-seg-div" style="left: 20%"></span>
+              <span class="hp-seg-div" style="left: 40%"></span>
+              <span class="hp-seg-div" style="left: 60%"></span>
+              <span class="hp-seg-div" style="left: 80%"></span>
+            </div>
+          </div>
+          <span id="hp-num" class="px-bar-num hp-num-large">100/100</span>
+        </div>
+
+        <div class="px-bar-row shield-row" id="shield-row">
+          <div class="px-bar shield-track" id="shield-track" aria-label="Shield Endurance">
+            <div id="shield-fill" class="px-bar-fill shield-main-fill"></div>
+          </div>
+        </div>
+
+        <div class="stamina-row">
+          <div id="dash-pips" class="dash-pips" aria-label="Dash charges">
+            <div class="dash-pip"><div class="dash-pip-fill"></div></div>
+            <div class="dash-pip"><div class="dash-pip-fill"></div></div>
+            <div class="dash-pip"><div class="dash-pip-fill"></div></div>
+          </div>
+          <span id="empowered-tag" class="empowered-tag hidden">PARRY WAVE</span>
+        </div>
+
+        <div id="coop-party-hud" class="coop-party-hud hidden" aria-label="Party status"></div>
+      </div>
+
+      <div class="hud-right">
+        <div class="hud-icons">
+          <button id="btn-fullscreen" class="px-icon-btn px-icon-btn-fs" type="button" aria-label="Toggle fullscreen" aria-pressed="false" title="Fullscreen [F]">
+            <svg id="icon-fs-enter" class="hud-btn-svg" viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+              <rect x="2" y="2" width="4" height="2" />
+              <rect x="2" y="4" width="2" height="2" />
+              <rect x="10" y="2" width="4" height="2" />
+              <rect x="12" y="4" width="2" height="2" />
+              <rect x="2" y="10" width="2" height="2" />
+              <rect x="2" y="12" width="4" height="2" />
+              <rect x="12" y="10" width="2" height="2" />
+              <rect x="10" y="12" width="4" height="2" />
+            </svg>
+            <svg id="icon-fs-exit" class="hud-btn-svg hidden" viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+              <rect x="4" y="2" width="2" height="4" />
+              <rect x="2" y="4" width="2" height="2" />
+              <rect x="10" y="2" width="2" height="4" />
+              <rect x="12" y="4" width="2" height="2" />
+              <rect x="2" y="10" width="4" height="2" />
+              <rect x="4" y="12" width="2" height="2" />
+              <rect x="10" y="10" width="4" height="2" />
+              <rect x="10" y="12" width="2" height="2" />
+            </svg>
+          </button>
+
+          <button id="btn-mute" class="px-icon-btn" type="button" aria-label="Toggle sound" aria-pressed="false" title="Sound [M]">
+            <svg id="icon-sound-on" class="hud-btn-svg" viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+              <rect x="2" y="6" width="3" height="4" />
+              <rect x="5" y="4" width="2" height="8" />
+              <rect x="7" y="2" width="2" height="12" />
+              <rect x="10" y="4" width="1" height="1" />
+              <rect x="11" y="5" width="1" height="6" />
+              <rect x="10" y="11" width="1" height="1" />
+              <rect x="12" y="2" width="1" height="1" />
+              <rect x="13" y="3" width="1" height="10" />
+              <rect x="12" y="13" width="1" height="1" />
+            </svg>
+            <svg id="icon-sound-off" class="hud-btn-svg hidden" viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+              <rect x="2" y="6" width="3" height="4" opacity="0.6" />
+              <rect x="5" y="4" width="2" height="8" opacity="0.6" />
+              <rect x="7" y="2" width="2" height="12" opacity="0.6" />
+              <rect x="10" y="5" width="2" height="2" fill="#ff4f6d" />
+              <rect x="14" y="5" width="2" height="2" fill="#ff4f6d" />
+              <rect x="12" y="7" width="2" height="2" fill="#ff4f6d" />
+              <rect x="10" y="9" width="2" height="2" fill="#ff4f6d" />
+              <rect x="14" y="9" width="2" height="2" fill="#ff4f6d" />
+            </svg>
+          </button>
+
+          <button id="btn-pause" class="px-icon-btn" type="button" aria-label="Pause" title="Pause [P / Esc]">
+            <svg class="hud-btn-svg" viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+              <rect x="3" y="3" width="4" height="10" />
+              <rect x="9" y="3" width="4" height="10" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Brief Wave Transition Toast -->
+    <div id="wave-banner" class="wave-banner hidden">
+      <div id="banner-sub" class="banner-sub">WAVE 1</div>
+      <div id="banner-title" class="banner-title"></div>
+    </div>
+
+    <!-- Pixel Boss Health Bar -->
+    <div id="boss-hud" class="boss-hud hidden">
+      <div id="boss-name" class="boss-name">THE SKULL-REAPER</div>
+      <div class="px-bar boss-bar-track">
+        <div id="boss-hp-trail" class="px-bar-fill boss-bar-trail"></div>
+        <div id="boss-hp-fill" class="px-bar-fill boss-bar-fill"></div>
+        <div class="px-bar-ticks"></div>
+      </div>
+    </div>
+
+    <!-- Mobile / Tablet Stepped Pixel-Art Multi-Touch Controls -->
+    <div id="touch-controls" class="touch-controls hidden" aria-label="Touch controls">
+      <div id="touch-joy-zone" class="touch-joy-zone">
+        <div id="touch-joy-base" class="touch-joy-base">
+          <!-- Crisp 32x32 stepped-pixel directional reticle frame -->
+          <svg class="touch-joy-reticle" viewBox="0 0 32 32" shape-rendering="crispEdges" aria-hidden="true">
+            <!-- Stepped octagon outer border -->
+            <rect x="9" y="1" width="14" height="1" class="joy-frame-px" />
+            <rect x="9" y="30" width="14" height="1" class="joy-frame-px" />
+            <rect x="1" y="9" width="1" height="14" class="joy-frame-px" />
+            <rect x="30" y="9" width="1" height="14" class="joy-frame-px" />
+            <rect x="7" y="2" width="2" height="1" class="joy-frame-px" />
+            <rect x="5" y="3" width="2" height="1" class="joy-frame-px" />
+            <rect x="4" y="4" width="1" height="1" class="joy-frame-px" />
+            <rect x="3" y="5" width="1" height="2" class="joy-frame-px" />
+            <rect x="2" y="7" width="1" height="2" class="joy-frame-px" />
+            <rect x="23" y="2" width="2" height="1" class="joy-frame-px" />
+            <rect x="25" y="3" width="2" height="1" class="joy-frame-px" />
+            <rect x="27" y="4" width="1" height="1" class="joy-frame-px" />
+            <rect x="28" y="5" width="1" height="2" class="joy-frame-px" />
+            <rect x="29" y="7" width="1" height="2" class="joy-frame-px" />
+            <rect x="2" y="23" width="1" height="2" class="joy-frame-px" />
+            <rect x="3" y="25" width="1" height="2" class="joy-frame-px" />
+            <rect x="4" y="27" width="1" height="1" class="joy-frame-px" />
+            <rect x="5" y="28" width="2" height="1" class="joy-frame-px" />
+            <rect x="7" y="29" width="2" height="1" class="joy-frame-px" />
+            <rect x="29" y="23" width="1" height="2" class="joy-frame-px" />
+            <rect x="28" y="25" width="1" height="2" class="joy-frame-px" />
+            <rect x="27" y="27" width="1" height="1" class="joy-frame-px" />
+            <rect x="25" y="28" width="2" height="1" class="joy-frame-px" />
+            <rect x="23" y="29" width="2" height="1" class="joy-frame-px" />
+            <!-- Inner cross hair center ticks -->
+            <rect x="15" y="13" width="2" height="6" class="joy-center-px" />
+            <rect x="13" y="15" width="6" height="2" class="joy-center-px" />
+            <!-- Cardinal directional pixel pips -->
+            <g class="joy-dir-pip joy-dir-n">
+              <rect x="15" y="4" width="2" height="1" />
+              <rect x="14" y="5" width="4" height="1" />
+            </g>
+            <g class="joy-dir-pip joy-dir-s">
+              <rect x="14" y="26" width="4" height="1" />
+              <rect x="15" y="27" width="2" height="1" />
+            </g>
+            <g class="joy-dir-pip joy-dir-w">
+              <rect x="4" y="15" width="1" height="2" />
+              <rect x="5" y="14" width="1" height="4" />
+            </g>
+            <g class="joy-dir-pip joy-dir-e">
+              <rect x="27" y="15" width="1" height="2" />
+              <rect x="26" y="14" width="1" height="4" />
+            </g>
+          </svg>
+          <div id="touch-joy-knob" class="touch-joy-knob">
+            <svg class="touch-joy-puck-svg" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+              <rect x="7" y="1" width="2" height="1" class="puck-edge" />
+              <rect x="6" y="2" width="4" height="1" class="puck-edge" />
+              <rect x="5" y="3" width="6" height="1" class="puck-edge" />
+              <rect x="4" y="4" width="8" height="1" class="puck-edge" />
+              <rect x="3" y="5" width="10" height="1" class="puck-edge" />
+              <rect x="2" y="6" width="12" height="1" class="puck-edge" />
+              <rect x="1" y="7" width="14" height="2" class="puck-edge" />
+              <rect x="2" y="9" width="12" height="1" class="puck-edge" />
+              <rect x="3" y="10" width="10" height="1" class="puck-edge" />
+              <rect x="4" y="11" width="8" height="1" class="puck-edge" />
+              <rect x="5" y="12" width="6" height="1" class="puck-edge" />
+              <rect x="6" y="13" width="4" height="1" class="puck-edge" />
+              <rect x="7" y="14" width="2" height="1" class="puck-edge" />
+              <!-- Inner pixel diamond fill -->
+              <rect x="7" y="3" width="2" height="10" class="puck-fill" />
+              <rect x="5" y="5" width="6" height="6" class="puck-fill" />
+              <rect x="3" y="7" width="10" height="2" class="puck-fill" />
+              <rect x="7" y="7" width="2" height="2" class="puck-core" />
+            </svg>
+          </div>
+        </div>
+      </div>
+
+      <div id="touch-action-zone" class="touch-action-zone">
+        <div id="touch-actions" class="touch-actions">
+          <button id="touch-parry" class="touch-btn touch-parry" type="button" aria-label="Parry and Shield">
+          <span id="touch-parry-fill" class="touch-btn-fill touch-parry-fill"></span>
+          <svg class="touch-oct-frame" viewBox="0 0 24 24" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="5" y="0" width="14" height="2" />
+            <rect x="5" y="22" width="14" height="2" />
+            <rect x="0" y="5" width="2" height="14" />
+            <rect x="22" y="5" width="2" height="14" />
+            <rect x="3" y="1" width="2" height="2" /><rect x="1" y="3" width="2" height="2" />
+            <rect x="19" y="1" width="2" height="2" /><rect x="21" y="3" width="2" height="2" />
+            <rect x="1" y="19" width="2" height="2" /><rect x="3" y="21" width="2" height="2" />
+            <rect x="21" y="19" width="2" height="2" /><rect x="19" y="21" width="2" height="2" />
+          </svg>
+          <svg class="touch-px-icon touch-icon-shield" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="3" y="2" width="10" height="2" fill="currentColor" />
+            <rect x="2" y="3" width="2" height="6" fill="currentColor" />
+            <rect x="12" y="3" width="2" height="6" fill="currentColor" />
+            <rect x="4" y="4" width="8" height="5" fill="#0b202b" />
+            <rect x="3" y="9" width="2" height="2" fill="currentColor" />
+            <rect x="11" y="9" width="2" height="2" fill="currentColor" />
+            <rect x="5" y="9" width="6" height="2" fill="#0b202b" />
+            <rect x="5" y="11" width="2" height="2" fill="currentColor" />
+            <rect x="9" y="11" width="2" height="2" fill="currentColor" />
+            <rect x="7" y="11" width="2" height="2" fill="#0b202b" />
+            <rect x="7" y="13" width="2" height="2" fill="currentColor" />
+            <rect x="7" y="5" width="2" height="6" fill="#ffffff" />
+            <rect x="5" y="6" width="6" height="2" fill="#ffffff" />
+          </svg>
+        </button>
+
+        <button id="touch-dash" class="touch-btn touch-dash" type="button" aria-label="Dash">
+          <svg class="touch-oct-frame" viewBox="0 0 24 24" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="5" y="0" width="14" height="2" />
+            <rect x="5" y="22" width="14" height="2" />
+            <rect x="0" y="5" width="2" height="14" />
+            <rect x="22" y="5" width="2" height="14" />
+            <rect x="3" y="1" width="2" height="2" /><rect x="1" y="3" width="2" height="2" />
+            <rect x="19" y="1" width="2" height="2" /><rect x="21" y="3" width="2" height="2" />
+            <rect x="1" y="19" width="2" height="2" /><rect x="3" y="21" width="2" height="2" />
+            <rect x="21" y="19" width="2" height="2" /><rect x="19" y="21" width="2" height="2" />
+          </svg>
+          <svg class="touch-px-icon touch-icon-dash" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="2" y="3" width="2" height="2" fill="currentColor" />
+            <rect x="4" y="5" width="2" height="2" fill="currentColor" />
+            <rect x="6" y="7" width="2" height="2" fill="currentColor" />
+            <rect x="4" y="9" width="2" height="2" fill="currentColor" />
+            <rect x="2" y="11" width="2" height="2" fill="currentColor" />
+            <rect x="8" y="3" width="2" height="2" fill="#fff0bf" />
+            <rect x="10" y="5" width="2" height="2" fill="#fff0bf" />
+            <rect x="12" y="7" width="2" height="2" fill="#ffffff" />
+            <rect x="10" y="9" width="2" height="2" fill="#fff0bf" />
+            <rect x="8" y="11" width="2" height="2" fill="#fff0bf" />
+          </svg>
+          <div class="touch-dash-pips" aria-hidden="true">
+            <span class="touch-dash-pip"><span id="touch-dash-pip-0" class="touch-dash-pip-fill"></span></span>
+            <span class="touch-dash-pip"><span id="touch-dash-pip-1" class="touch-dash-pip-fill"></span></span>
+            <span class="touch-dash-pip"><span id="touch-dash-pip-2" class="touch-dash-pip-fill"></span></span>
+          </div>
+        </button>
+
+        <button id="touch-slash" class="touch-btn touch-slash" type="button" aria-label="Slash">
+          <svg class="touch-oct-frame" viewBox="0 0 24 24" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="5" y="0" width="14" height="2" />
+            <rect x="5" y="22" width="14" height="2" />
+            <rect x="0" y="5" width="2" height="14" />
+            <rect x="22" y="5" width="2" height="14" />
+            <rect x="3" y="1" width="2" height="2" /><rect x="1" y="3" width="2" height="2" />
+            <rect x="19" y="1" width="2" height="2" /><rect x="21" y="3" width="2" height="2" />
+            <rect x="1" y="19" width="2" height="2" /><rect x="3" y="21" width="2" height="2" />
+            <rect x="21" y="19" width="2" height="2" /><rect x="19" y="21" width="2" height="2" />
+          </svg>
+          <svg class="touch-px-icon touch-icon-slash" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="11" y="2" width="3" height="2" fill="#ffffff" />
+            <rect x="10" y="3" width="3" height="2" fill="#f2eadf" />
+            <rect x="9" y="4" width="3" height="2" fill="#ffffff" />
+            <rect x="8" y="5" width="3" height="2" fill="#f2eadf" />
+            <rect x="7" y="6" width="3" height="2" fill="#ffffff" />
+            <rect x="6" y="7" width="3" height="2" fill="#f2eadf" />
+            <rect x="5" y="8" width="3" height="2" fill="#ffffff" />
+            <rect x="3" y="8" width="2" height="2" fill="#ff4f6d" />
+            <rect x="6" y="11" width="2" height="2" fill="#ff4f6d" />
+            <rect x="4" y="9" width="3" height="3" fill="#ff8fa3" />
+            <rect x="3" y="11" width="2" height="2" fill="#b89872" />
+            <rect x="2" y="12" width="2" height="2" fill="#f4cc7a" />
+            <rect x="4" y="2" width="4" height="1" fill="#ff4f6d" />
+            <rect x="2" y="3" width="2" height="1" fill="#ff8fa3" />
+            <rect x="1" y="4" width="1" height="3" fill="#ff4f6d" />
+          </svg>
+        </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Wave 1 Desktop Physical Keycap Overlay -->
+    <div id="keycap-overlay" class="keycap-overlay hidden" aria-hidden="true">
+      <div class="keycap-cluster keycap-cluster-left">
+        <div class="keycap-wasd-grid">
+          <div class="keycap-row keycap-row-top">
+            <div class="keycap-enter-wrap" style="--kc-delay: 80ms">
+              <div class="keycap keycap-move" data-key="KeyW"><span class="keycap-face">W</span></div>
+            </div>
+          </div>
+          <div class="keycap-row keycap-row-bot">
+            <div class="keycap-enter-wrap" style="--kc-delay: 135ms">
+              <div class="keycap keycap-move" data-key="KeyA"><span class="keycap-face">A</span></div>
+            </div>
+            <div class="keycap-enter-wrap" style="--kc-delay: 190ms">
+              <div class="keycap keycap-move" data-key="KeyS"><span class="keycap-face">S</span></div>
+            </div>
+            <div class="keycap-enter-wrap" style="--kc-delay: 245ms">
+              <div class="keycap keycap-move" data-key="KeyD"><span class="keycap-face">D</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="keycap-group-caption">MOVE</div>
+      </div>
+
+      <div class="keycap-cluster keycap-cluster-right">
+        <div class="keycap-action-top">
+          <div class="keycap-slot keycap-enter-wrap" style="--kc-delay: 140ms">
+            <div class="keycap keycap-slash" data-key="KeyJ"><span class="keycap-face">J</span></div>
+            <span class="keycap-action-label keycap-lbl-crimson">SLASH</span>
+          </div>
+          <div class="keycap-slot keycap-enter-wrap" style="--kc-delay: 210ms">
+            <div class="keycap keycap-shield" data-key="KeyK"><span class="keycap-face">K</span></div>
+            <span class="keycap-action-label keycap-lbl-cyan">SHIELD / PARRY</span>
+          </div>
+        </div>
+        <div class="keycap-action-bot">
+          <div class="keycap-slot keycap-slot-wide keycap-enter-wrap" style="--kc-delay: 280ms">
+            <div class="keycap keycap-space keycap-dash" data-key="Space"><span class="keycap-face">SPACE</span></div>
+            <span class="keycap-action-label keycap-lbl-gold">DASH</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Title / Landing Screen (Live Pixel-Art Arena Backdrop) -->
+    <section id="title-screen" class="title-screen">
+      <div class="title-top-utils">
+        <button id="btn-title-fs" class="px-icon-btn" type="button" aria-label="Toggle fullscreen" aria-pressed="false" title="Fullscreen [F]">
+          <svg id="icon-title-fs-enter" class="hud-btn-svg" viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+            <rect x="2" y="2" width="4" height="2" />
+            <rect x="2" y="4" width="2" height="2" />
+            <rect x="10" y="2" width="4" height="2" />
+            <rect x="12" y="4" width="2" height="2" />
+            <rect x="2" y="10" width="2" height="2" />
+            <rect x="2" y="12" width="4" height="2" />
+            <rect x="12" y="10" width="2" height="2" />
+            <rect x="10" y="12" width="4" height="2" />
+          </svg>
+          <svg id="icon-title-fs-exit" class="hud-btn-svg hidden" viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+            <rect x="4" y="2" width="2" height="4" />
+            <rect x="2" y="4" width="2" height="2" />
+            <rect x="10" y="2" width="2" height="4" />
+            <rect x="12" y="4" width="2" height="2" />
+            <rect x="2" y="10" width="4" height="2" />
+            <rect x="4" y="12" width="2" height="2" />
+            <rect x="10" y="10" width="4" height="2" />
+            <rect x="10" y="12" width="2" height="2" />
+          </svg>
+        </button>
+
+        <button id="btn-title-mute" class="px-icon-btn" type="button" aria-label="Toggle sound" aria-pressed="false" title="Sound [M]">
+          <svg id="icon-title-sound-on" class="hud-btn-svg" viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+            <rect x="2" y="6" width="3" height="4" />
+            <rect x="5" y="4" width="2" height="8" />
+            <rect x="7" y="2" width="2" height="12" />
+            <rect x="10" y="4" width="1" height="1" />
+            <rect x="11" y="5" width="1" height="6" />
+            <rect x="10" y="11" width="1" height="1" />
+            <rect x="12" y="2" width="1" height="1" />
+            <rect x="13" y="3" width="1" height="10" />
+            <rect x="12" y="13" width="1" height="1" />
+          </svg>
+          <svg id="icon-title-sound-off" class="hud-btn-svg hidden" viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+            <rect x="2" y="6" width="3" height="4" opacity="0.6" />
+            <rect x="5" y="4" width="2" height="8" opacity="0.6" />
+            <rect x="7" y="2" width="2" height="12" opacity="0.6" />
+            <rect x="10" y="5" width="2" height="2" fill="#ff4f6d" />
+            <rect x="14" y="5" width="2" height="2" fill="#ff4f6d" />
+            <rect x="12" y="7" width="2" height="2" fill="#ff4f6d" />
+            <rect x="10" y="9" width="2" height="2" fill="#ff4f6d" />
+            <rect x="14" y="9" width="2" height="2" fill="#ff4f6d" />
+          </svg>
+        </button>
+      </div>
+
+      <header class="title-header">
+        <h1 class="game-title">SANCTUM</h1>
+        <div class="title-rule" aria-hidden="true"></div>
+      </header>
+
+      <div class="title-dock">
+        <div class="title-primary-row">
+          <button id="btn-start" class="px-btn px-btn-primary title-play-btn" type="button" disabled>
+            <span id="btn-start-label" class="title-play-label">LOADING...</span>
+            <span id="title-space-key" class="title-play-keycap hidden" aria-hidden="true">
+              <span class="title-play-keycap-face">SPACE</span>
+            </span>
+          </button>
+        </div>
+
+        <div class="title-secondary-row">
+          <button id="btn-open-lobby" class="px-btn px-btn-secondary" type="button">CO-OP</button>
+          <button id="btn-open-leaderboard" class="px-btn px-btn-blood" type="button">
+            <svg class="blood-btn-icon" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" aria-hidden="true">
+              <rect x="4" y="1" width="1" height="2" fill="#f4cc7a" />
+              <rect x="7" y="1" width="2" height="2" fill="#f4cc7a" />
+              <rect x="11" y="1" width="1" height="2" fill="#f4cc7a" />
+              <rect x="4" y="3" width="8" height="2" fill="#f4cc7a" />
+              <rect x="7" y="6" width="2" height="1" fill="#ff4f6d" />
+              <rect x="6" y="7" width="4" height="2" fill="#e02443" />
+              <rect x="5" y="9" width="6" height="3" fill="#e02443" />
+              <rect x="6" y="12" width="4" height="2" fill="#b81633" />
+              <rect x="7" y="14" width="2" height="1" fill="#8f1027" />
+              <rect x="6" y="9" width="1" height="2" fill="#ffb8c6" />
+            </svg>
+            <span>HALL OF BLOOD</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Co-op Lobby Modal (1-4 Players) -->
+    <section id="lobby-screen" class="modal-screen hidden">
+      <div id="lobby-card" class="px-panel lobby-card">
+        <button id="btn-close-lobby" class="px-panel-back lobby-entry-back" type="button" aria-label="Back" title="Back">
+          <svg class="panel-back-svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+            <rect x="7" y="3" width="2" height="2" />
+            <rect x="5" y="5" width="2" height="2" />
+            <rect x="3" y="7" width="10" height="2" />
+            <rect x="5" y="9" width="2" height="2" />
+            <rect x="7" y="11" width="2" height="2" />
+          </svg>
+        </button>
+
+        <div class="lobby-header">
+          <h2 class="modal-heading">CO-OP</h2>
+          <span class="lobby-cap-tag">1-4P</span>
+        </div>
+
+        <!-- Entry View (Disconnected — Create or Join Room) -->
+        <div id="lobby-entry-view" class="lobby-view">
+          <div class="lobby-field-group lobby-inline-field">
+            <label class="lobby-field-label" for="lobby-callsign-input">NAME</label>
+            <div class="lobby-join-row">
+              <input
+                id="lobby-callsign-input"
+                class="px-input px-input-compact"
+                type="text"
+                maxlength="14"
+                placeholder="WANDERER"
+                autocomplete="off"
+                enterkeyhint="done"
+                spellcheck="false"
+              />
+              <button id="btn-callsign-done" class="px-btn px-btn-secondary lobby-callsign-done-btn" type="button" aria-label="Confirm name">
+                OK
+              </button>
+            </div>
+          </div>
+
+          <div id="lobby-join-group" class="lobby-field-group lobby-inline-field lobby-join-group hidden">
+            <label class="lobby-field-label" for="lobby-code-input">CODE</label>
+            <div class="lobby-join-row">
+              <input
+                id="lobby-code-input"
+                class="px-input px-input-compact lobby-code-input"
+                type="text"
+                maxlength="4"
+                placeholder="K7RX"
+                autocomplete="off"
+                autocapitalize="characters"
+                enterkeyhint="go"
+                spellcheck="false"
+              />
+              <button id="btn-join-room" class="px-btn px-btn-secondary lobby-code-go-btn" type="button" aria-label="Join room with code">
+                GO
+              </button>
+            </div>
+          </div>
+
+          <div id="lobby-status" class="lobby-status hidden" role="status"></div>
+
+          <div class="lobby-entry-actions">
+            <button id="btn-join-toggle" class="px-btn px-btn-secondary" type="button" aria-expanded="false" aria-controls="lobby-join-group">
+              JOIN
+            </button>
+            <button id="btn-create-room" class="px-btn px-btn-primary" type="button">
+              CREATE
+            </button>
+          </div>
+        </div>
+
+        <!-- Connected Room View (4-Slot Animated Pixel Avatar Stage) -->
+        <div id="lobby-room-view" class="lobby-view hidden">
+          <div class="lobby-code-bar">
+            <div class="lobby-code-badge">
+              <span class="lobby-code-tag">ROOM</span>
+              <span id="lobby-room-code" class="lobby-code-val" title="Tap to invite or copy">----</span>
+            </div>
+            <span id="lobby-party-count" class="lobby-cap-tag">1/4</span>
+          </div>
+
+          <div id="lobby-roster-list" class="lobby-avatar-stage" role="list" aria-label="Party slots"></div>
+
+          <div id="lobby-room-hint" class="lobby-room-hint hidden"></div>
+
+          <div class="lobby-room-actions">
+            <button id="btn-leave-room" class="px-btn px-btn-ghost" type="button">LEAVE</button>
+            <button id="btn-launch-coop" class="px-btn px-btn-primary" type="button" disabled>
+              LAUNCH
+            </button>
+          </div>
+        </div>
+
+        <!-- Invite Allies Sub-Panel (Opened by Tapping Any Empty Slot or INVITE) -->
+        <div id="lobby-invite-panel" class="lobby-invite-panel hidden" role="dialog" aria-label="Invite allies">
+          <div class="lobby-invite-card">
+            <button id="btn-close-invite" class="px-panel-back" type="button" aria-label="Back" title="Back">
+              <svg class="panel-back-svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+                <rect x="7" y="3" width="2" height="2" />
+                <rect x="5" y="5" width="2" height="2" />
+                <rect x="3" y="7" width="10" height="2" />
+                <rect x="5" y="9" width="2" height="2" />
+                <rect x="7" y="11" width="2" height="2" />
+              </svg>
+            </button>
+            <div class="lobby-invite-head">
+              <span class="lobby-invite-title">INVITE ALLIES</span>
+              <span id="lobby-invite-code" class="lobby-code-val">----</span>
+            </div>
+            <div id="lobby-invite-url" class="lobby-invite-url">https://sanctum.senkrov.com/?room=----</div>
+            <div class="lobby-invite-actions">
+              <button id="btn-share-invite" class="px-btn px-btn-primary" type="button">SHARE LINK</button>
+              <div class="lobby-invite-row">
+                <button id="btn-copy-link" class="px-btn px-btn-secondary" type="button">COPY LINK</button>
+                <button id="btn-copy-code" class="px-btn px-btn-secondary" type="button">COPY CODE</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pause Screen -->
+    <section id="pause-screen" class="modal-screen hidden">
+      <div class="px-panel pause-card">
+        <h2 class="modal-heading">PAUSED</h2>
+
+        <div id="pause-controls-card" class="pause-controls-card" aria-label="Controls reference">
+          <div class="pause-controls-title">CONTROLS</div>
+          <div class="pause-controls-grid">
+            <div class="pause-ctrl-keys">
+              <kbd class="mini-kbd">W</kbd><kbd class="mini-kbd">A</kbd><kbd class="mini-kbd">S</kbd><kbd class="mini-kbd">D</kbd>
+            </div>
+            <div class="pause-ctrl-desc">
+              <span class="pause-ctrl-action">Move</span>
+            </div>
+
+            <div class="pause-ctrl-keys">
+              <kbd class="mini-kbd mini-kbd-crimson">J</kbd>
+            </div>
+            <div class="pause-ctrl-desc">
+              <span class="pause-ctrl-action">Close Combo · Hold: Dash-Slash</span>
+              <span class="pause-ctrl-note">Tap: fast short-range flurry · Hold longer to extend piercing dash range</span>
+            </div>
+
+            <div class="pause-ctrl-keys">
+              <kbd class="mini-kbd mini-kbd-cyan">K</kbd>
+            </div>
+            <div class="pause-ctrl-desc">
+              <span class="pause-ctrl-action">Shield Bubble &amp; Parry</span>
+              <span class="pause-ctrl-note">Tap on impact for Parry Wave · 0-frame attack cancel</span>
+            </div>
+
+            <div class="pause-ctrl-keys">
+              <kbd class="mini-kbd mini-kbd-gold mini-kbd-wide">SPACE</kbd>
+            </div>
+            <div class="pause-ctrl-desc">
+              <span class="pause-ctrl-action">Burst Dash + Dash-Strike</span>
+              <span class="pause-ctrl-note">SPACE + J piercing lunge · 0-frame cancel</span>
+            </div>
+
+            <div class="pause-ctrl-keys">
+              <kbd class="mini-kbd mini-kbd-muted">F</kbd>
+              <kbd class="mini-kbd mini-kbd-muted">ESC</kbd>
+            </div>
+            <div class="pause-ctrl-desc">
+              <span class="pause-ctrl-action">Fullscreen · Pause</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="pause-actions-stack">
+          <button id="btn-resume" class="px-btn px-btn-primary pause-btn-full" type="button">RESUME</button>
+          <div class="pause-actions-row">
+            <button id="btn-restart-pause" class="px-btn px-btn-secondary" type="button">RESTART</button>
+            <button id="btn-pause-leaderboard" class="px-btn px-btn-blood" type="button">HALL OF BLOOD</button>
+          </div>
+          <button id="btn-pause-title" class="px-btn px-btn-ghost pause-btn-full" type="button">TITLE SCREEN</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- End Screen (Fallen / Party Fallen) -->
+    <section id="end-screen" class="modal-screen hidden">
+      <div class="px-panel end-card">
+        <h2 id="end-heading" class="modal-heading">FALLEN</h2>
+        <p id="end-detail" class="end-detail">FELL ON WAVE 1 · GATES OF ASH</p>
+
+        <div class="hero-result-block">
+          <span id="hero-result-label" class="hero-result-label">WAVES CLEARED</span>
+          <span id="stat-hero" class="hero-result-val">0</span>
+        </div>
+
+        <div class="summary-row">
+          <div class="summary-item">
+            <span id="stat-wave" class="summary-val">0</span>
+            <span class="summary-label">CLEARED</span>
+          </div>
+          <div class="summary-item">
+            <span id="stat-time" class="summary-val">--:--.-</span>
+            <span class="summary-label">CLEAR TIME</span>
+          </div>
+          <div class="summary-item">
+            <span id="stat-kills" class="summary-val">0</span>
+            <span class="summary-label">KILLS</span>
+          </div>
+          <div class="summary-item">
+            <span id="stat-pb" class="summary-val">W0</span>
+            <span class="summary-label">BEST</span>
+          </div>
+        </div>
+
+        <div id="submit-run-box" class="submit-run-box">
+          <form id="submit-run-form" class="submit-run-form">
+            <input
+              id="player-name-input"
+              class="px-input"
+              type="text"
+              maxlength="14"
+              placeholder="ENTER NAME"
+              autocomplete="off"
+              enterkeyhint="send"
+              spellcheck="false"
+            />
+            <button id="btn-submit-run" class="px-btn px-btn-primary px-save-btn" type="submit">SAVE</button>
+          </form>
+          <div id="submit-status" class="submit-status hidden"></div>
+        </div>
+
+        <div class="modal-actions">
+          <button id="btn-retry" class="px-btn px-btn-primary" type="button">PLAY AGAIN</button>
+          <button id="btn-end-leaderboard" class="px-btn px-btn-blood" type="button">HALL OF BLOOD</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Hall of Blood (Pixel Leaderboard Modal) -->
+    <section id="leaderboard-screen" class="modal-screen hidden">
+      <div class="px-panel leaderboard-card">
+        <button id="btn-close-lb" class="px-panel-back" type="button" aria-label="Back" title="Back">
+          <svg class="panel-back-svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+            <rect x="7" y="3" width="2" height="2" />
+            <rect x="5" y="5" width="2" height="2" />
+            <rect x="3" y="7" width="10" height="2" />
+            <rect x="5" y="9" width="2" height="2" />
+            <rect x="7" y="11" width="2" height="2" />
+          </svg>
+        </button>
+
+        <div class="lb-title-wrap">
+          <svg class="lb-title-emblem" viewBox="0 0 16 16" width="20" height="20" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="4" y="1" width="1" height="2" fill="#f4cc7a" />
+            <rect x="7" y="1" width="2" height="2" fill="#f4cc7a" />
+            <rect x="11" y="1" width="1" height="2" fill="#f4cc7a" />
+            <rect x="4" y="3" width="8" height="2" fill="#f4cc7a" />
+            <rect x="7" y="6" width="2" height="1" fill="#ff4f6d" />
+            <rect x="6" y="7" width="4" height="2" fill="#e02443" />
+            <rect x="5" y="9" width="6" height="3" fill="#e02443" />
+            <rect x="6" y="12" width="4" height="2" fill="#b81633" />
+            <rect x="7" y="14" width="2" height="1" fill="#8f1027" />
+            <rect x="6" y="9" width="1" height="2" fill="#ffb8c6" />
+          </svg>
+          <h2 class="modal-heading lb-heading">HALL OF BLOOD</h2>
+        </div>
+
+        <div id="lb-tabs" class="lb-tabs" role="tablist" aria-label="Leaderboard filter">
+          <button type="button" class="lb-tab active" data-lb-filter="all">ALL</button>
+          <button type="button" class="lb-tab" data-lb-filter="solo">SOLO</button>
+          <button type="button" class="lb-tab" data-lb-filter="coop">CO-OP</button>
+        </div>
+
+        <div class="lb-table-head" aria-hidden="true">
+          <span class="lb-th-rank">#</span>
+          <span class="lb-th-name">SLAYER</span>
+          <span class="lb-th-wave">WAVE</span>
+          <span class="lb-th-time">TIME</span>
+          <span class="lb-th-kills">KILLS</span>
+        </div>
+
+        <div id="lb-list" class="lb-list" role="list"></div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="/game.js"></script>
+</body>
+</html>

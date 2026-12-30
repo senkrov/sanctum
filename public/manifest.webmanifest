@@ -1,0 +1,19 @@
+{
+  "name": "SANCTUM",
+  "short_name": "SANCTUM",
+  "description": "1–4 player 2D pixel-art dark fantasy endless arena wave survival.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#08050c",
+  "theme_color": "#09060d",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
