@@ -5,11 +5,9 @@
  * pumping, and engine-wide low-health audio muffling.
  * ============================================================================ */
 
-import bloodRave from './soundpacks/blood-rave.js';
-import darksynth from './soundpacks/darksynth.js';
 import chipMetal from './soundpacks/chip-metal.js';
 
-export const SOUNDPACKS = Object.freeze([bloodRave, darksynth, chipMetal]);
+export const SOUNDPACKS = Object.freeze([chipMetal]);
 export const SOUNDPACK_MAP = Object.freeze(
   Object.fromEntries(SOUNDPACKS.map((p) => [p.id, p]))
 );

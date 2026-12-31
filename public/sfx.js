@@ -1,8 +1,7 @@
 /* ============================================================================
  * SANCTUM — Cohesive Electronic / Chiptune Procedural SFX Engine
  * Hero theme: IRON 8-BIT (clean, punchy, high-tempo pulse/triangle/noise)
- * Themeable per soundpack: IRON 8-BIT, BLOOD RAVE (EDM grit), NIGHTCRYPT
- * (darksynth gated tail). Includes voice caps, priority ducking, carved EQ,
+ * Themeable per soundpack. Includes voice caps, priority ducking, carved EQ,
  * per-sound pitch variation, and shared low-HP muffle.
  * ============================================================================ */
 
@@ -62,24 +61,6 @@ function createRetroNoiseBuffer(ctx, durationSec = 0.5, holdSamples = 2, seedIni
   return buf;
 }
 
-function createGatedImpulse(ctx, durSec = 0.19) {
-  const len = Math.max(1, Math.floor(ctx.sampleRate * durSec));
-  const buf = ctx.createBuffer(2, len, ctx.sampleRate);
-  let seed = 0x517cc1b7;
-  for (let ch = 0; ch < 2; ch++) {
-    const d = buf.getChannelData(ch);
-    for (let i = 0; i < len; i++) {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      const n = ((seed >>> 24) / 127.5) - 1;
-      const frac = i / len;
-      // Flat body then sharp 80s gate drop in the last 22%
-      const env = frac < 0.78 ? 0.85 * (1 - frac * 0.25) : 0.68 * Math.pow(1 - (frac - 0.78) / 0.22, 2.2);
-      d[i] = n * env;
-    }
-  }
-  return buf;
-}
-
 export class SoundEngine {
   constructor(options = {}) {
     this.ctx = null;
@@ -91,11 +72,6 @@ export class SoundEngine {
     this.priorityDuckGain = null;
     this.themeFilter = null;
     this.themeShaper = null;
-    this.fxSend = null;
-    this.fxDelay = null;
-    this.fxConvolver = null;
-    this.fxGatedWet = null;
-    this.fxDelayWet = null;
 
     this.muted = false;
     this.masterVolume = 1.0;
@@ -154,31 +130,6 @@ export class SoundEngine {
     themeShaper.curve = createBitCrunchCurve(this.theme.grit);
     themeShaper.oversample = 'none';
 
-    // Optional pack FX return (Blood Rave tight slapback / Nightcrypt 80s gated tail)
-    const fxSend = ctx.createGain();
-    fxSend.gain.value = 1.0;
-
-    const fxDelay = ctx.createDelay(0.5);
-    fxDelay.delayTime.value = 0.085;
-    const fxDelayFilt = ctx.createBiquadFilter();
-    fxDelayFilt.type = 'bandpass';
-    fxDelayFilt.frequency.value = 1800;
-    fxDelayFilt.Q.value = 0.7;
-    const fxDelayWet = ctx.createGain();
-    fxDelayWet.gain.value = 0;
-
-    const fxConvolver = typeof ctx.createConvolver === 'function' ? ctx.createConvolver() : null;
-    const fxGatedWet = ctx.createGain();
-    fxGatedWet.gain.value = 0;
-    if (fxConvolver) {
-      fxConvolver.buffer = createGatedImpulse(ctx, 0.18);
-      const gateFilt = ctx.createBiquadFilter();
-      gateFilt.type = 'bandpass';
-      gateFilt.frequency.value = 1550;
-      gateFilt.Q.value = 0.55;
-      fxSend.connect(fxConvolver).connect(gateFilt).connect(fxGatedWet);
-    }
-
     const lowHpFilter = ctx.createBiquadFilter();
     lowHpFilter.type = 'lowpass';
     lowHpFilter.frequency.value = 20000;
@@ -196,9 +147,6 @@ export class SoundEngine {
     themeShaper.connect(themeFilter);
 
     themeFilter.connect(lowHpFilter);
-    themeFilter.connect(fxSend);
-    fxSend.connect(fxDelay).connect(fxDelayFilt).connect(fxDelayWet).connect(lowHpFilter);
-    if (fxConvolver) fxGatedWet.connect(lowHpFilter);
 
     lowHpFilter.connect(lowHpGain).connect(masterGain);
 
@@ -219,11 +167,6 @@ export class SoundEngine {
     this.priorityDuckGain = priorityDuck;
     this.themeFilter = themeFilter;
     this.themeShaper = themeShaper;
-    this.fxSend = fxSend;
-    this.fxDelay = fxDelay;
-    this.fxDelayWet = fxDelayWet;
-    this.fxConvolver = fxConvolver;
-    this.fxGatedWet = fxGatedWet;
     this.lowHpFilter = lowHpFilter;
     this.lowHpGain = lowHpGain;
     this.masterGain = masterGain;
@@ -264,8 +207,6 @@ export class SoundEngine {
     const now = this.ctx.currentTime;
     if (this.themeFilter) this.themeFilter.frequency.setTargetAtTime(t.filterHz || 11500, now, 0.03);
     if (this.themeShaper) this.themeShaper.curve = createBitCrunchCurve(t.grit);
-    if (this.fxDelayWet) this.fxDelayWet.gain.setTargetAtTime(!t.gatedTail && t.fxWet ? t.fxWet : 0, now, 0.03);
-    if (this.fxGatedWet) this.fxGatedWet.gain.setTargetAtTime(t.gatedTail && t.fxWet ? t.fxWet : 0, now, 0.03);
     if (this.masterGain) this.masterGain.gain.setTargetAtTime(this._effectiveMasterGain(), now, 0.03);
   }
 
