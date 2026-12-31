@@ -10,6 +10,7 @@
  *  - Hybrid controls: Laptop Keyboard-Only, Mouse & Keyboard, Mobile Multi-Touch
  * ============================================================================ */
 import { createTitleGateRenderer } from './title-gate.js';
+import { MusicEngine, computeLowHealthAudioCurve } from './music.js';
 import {
   ENEMY_IDS,
   WARDEN_IDS,
@@ -2056,18 +2057,29 @@ import {
       this.muted = false;
       this.masterVolume = 1.0;
       this.sfxVolume = 1.0;
+      this.lowHpFilter = null;
+      this.lowHpGain = null;
+      this._lastHealthFrac = 1.0;
       this._noiseCache = new Map();
       this._lastPlayAt = Object.create(null);
     }
 
-    ensure() {
-      if (this.muted) return null;
+    getContext() {
       if (!this.ctx) {
         const AC = window.AudioContext || window.webkitAudioContext;
         if (AC) {
           this.ctx = new AC();
           const master = this.ctx.createGain();
           master.gain.value = 0.86 * this.masterVolume * this.sfxVolume;
+          const lowHpFilter = this.ctx.createBiquadFilter();
+          lowHpFilter.type = 'lowpass';
+          lowHpFilter.frequency.value = 20000;
+          lowHpFilter.Q.value = 0.7;
+          const lowHpGain = this.ctx.createGain();
+          lowHpGain.gain.value = 1.0;
+          this.lowHpFilter = lowHpFilter;
+          this.lowHpGain = lowHpGain;
+
           if (typeof this.ctx.createDynamicsCompressor === 'function') {
             const comp = this.ctx.createDynamicsCompressor();
             comp.threshold.value = -12;
@@ -2075,9 +2087,9 @@ import {
             comp.ratio.value = 6;
             comp.attack.value = 0.003;
             comp.release.value = 0.14;
-            master.connect(comp).connect(this.ctx.destination);
+            master.connect(lowHpFilter).connect(lowHpGain).connect(comp).connect(this.ctx.destination);
           } else {
-            master.connect(this.ctx.destination);
+            master.connect(lowHpFilter).connect(lowHpGain).connect(this.ctx.destination);
           }
           this.out = master;
         }
@@ -2091,12 +2103,30 @@ import {
       return this.ctx;
     }
 
+    ensure() {
+      if (this.muted) return null;
+      return this.getContext();
+    }
+
     setVolumes(master, sfxVol) {
       this.masterVolume = clamp(Number(master) || 0, 0, 1);
       this.sfxVolume = clamp(Number(sfxVol) || 0, 0, 1);
       if (this.out && this.out.gain) {
         this.out.gain.value = 0.86 * this.masterVolume * this.sfxVolume;
       }
+    }
+
+    setHealthMuffle(hpFraction) {
+      const next = clamp(Number.isFinite(hpFraction) ? hpFraction : 1, 0, 1);
+      if (Math.abs(this._lastHealthFrac - next) < 0.003) return;
+      this._lastHealthFrac = next;
+      if (!this.ctx || !this.lowHpFilter || !this.lowHpGain) return;
+      const curve = computeLowHealthAudioCurve(next);
+      const now = this.ctx.currentTime;
+      this.lowHpFilter.frequency.cancelScheduledValues(now);
+      this.lowHpFilter.frequency.setTargetAtTime(curve.cutoff, now, 0.06);
+      this.lowHpGain.gain.cancelScheduledValues(now);
+      this.lowHpGain.gain.setTargetAtTime(curve.gain, now, 0.06);
     }
 
     gateOpen() {
@@ -3390,6 +3420,8 @@ import {
     btnSettingsDone: document.getElementById('btn-settings-done'),
     setSfxVol: document.getElementById('set-sfx-vol'),
     setSfxVal: document.getElementById('set-sfx-val'),
+    setMusicVol: document.getElementById('set-music-vol'),
+    setMusicVal: document.getElementById('set-music-val'),
     setReduceMotion: document.getElementById('set-reduce-motion'),
     rotatePrompt: document.getElementById('rotate-prompt'),
     btnRotateFs: document.getElementById('btn-rotate-fs'),
@@ -3401,6 +3433,8 @@ import {
 
   const atlas = new PixelAtlas();
   const sfx = new SoundEngine();
+  const music = new MusicEngine({ getAudioContext: () => sfx.getContext() });
+  music.bindAutoUnlock();
   const titleGate = ui.gateCanvas ? createTitleGateRenderer(ui.gateCanvas, atlas) : null;
 
   // --- User Settings (Audio, Reduce Motion) ---
@@ -3408,6 +3442,7 @@ import {
   const DEFAULT_USER_SETTINGS = {
     version: 2,
     sfxVol: 100,
+    musicVol: 60,
     reduceMotion: false
   };
   function normalizeVolume(value, fallback = 100) {
@@ -3430,17 +3465,19 @@ import {
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object') return;
       if (parsed.version === 2) {
-        userSettings.sfxVol = normalizeVolume(parsed.sfxVol);
+        userSettings.sfxVol = normalizeVolume(parsed.sfxVol, 100);
       } else {
         // Fold the former master and SFX volumes into the single sound volume.
         const oldValue = (v) =>
           typeof v === 'number' && Number.isFinite(v) ? clamp(v, 0, 100) : 100;
         userSettings.sfxVol = normalizeVolume(
-          (oldValue(parsed.masterVol) * oldValue(parsed.sfxVol)) / 100
+          (oldValue(parsed.masterVol) * oldValue(parsed.sfxVol)) / 100,
+          100
         );
       }
+      userSettings.musicVol = normalizeVolume(parsed.musicVol, 60);
       if (typeof parsed.reduceMotion === 'boolean') userSettings.reduceMotion = parsed.reduceMotion;
-      if (parsed.version !== 2 || 'uiScale' in parsed || 'masterVol' in parsed) {
+      if (parsed.version !== 2 || 'uiScale' in parsed || 'masterVol' in parsed || typeof parsed.musicVol !== 'number') {
         saveUserSettings();
       }
     } catch {
@@ -3470,6 +3507,8 @@ import {
   function syncSettingsDom() {
     if (ui.setSfxVol) ui.setSfxVol.value = String(userSettings.sfxVol);
     if (ui.setSfxVal) ui.setSfxVal.textContent = `${userSettings.sfxVol}%`;
+    if (ui.setMusicVol) ui.setMusicVol.value = String(userSettings.musicVol);
+    if (ui.setMusicVal) ui.setMusicVal.textContent = `${userSettings.musicVol}%`;
     if (ui.setReduceMotion) {
       ui.setReduceMotion.textContent = userSettings.reduceMotion ? 'ON' : 'OFF';
       ui.setReduceMotion.setAttribute('aria-pressed', String(userSettings.reduceMotion));
@@ -3479,10 +3518,28 @@ import {
 
   function applyUserSettings() {
     sfx.setVolumes(1, userSettings.sfxVol / 100);
+    music.setVolume(userSettings.musicVol / 100);
     document.body.classList.toggle('reduce-motion', Boolean(userSettings.reduceMotion));
     if (titleGate) titleGate.setReduceMotion(userSettings.reduceMotion);
     syncSettingsDom();
     if (uiScaleRuntimeReady) resize();
+  }
+
+  function syncMusicState() {
+    const inRun = state.mode === 'playing' || state.mode === 'paused';
+    const hpFraction =
+      inRun && typeof player !== 'undefined' && player && player.maxHp > 0
+        ? clamp(player.downed ? 0 : player.hp / player.maxHp, 0, 1)
+        : 1.0;
+    music.syncGameState({
+      mode: state.mode,
+      waveIndex: state.waveIndex,
+      isBoss: state.currentWaveIsBoss,
+      isWarden: state.currentWaveIsWarden,
+      paused: state.mode === 'paused' || Boolean(state.coopMenuOpen),
+      hpFraction
+    });
+    sfx.setHealthMuffle(hpFraction);
   }
 
   function openSettingsModal(returnScreen) {
@@ -5712,7 +5769,7 @@ import {
           state.lastWaveClearTimeMs = msg.clearTimeMs;
         }
         if (typeof msg.kills === 'number') state.kills = msg.kills;
-        sfx.waveClear(Boolean(state.currentWaveIsBoss || state.currentWaveIsWarden));
+        sfx.waveClear(Boolean(state.currentWaveIsBoss || state.currentWaveIsWarden)); music.playWaveClearStinger(Boolean(state.currentWaveIsBoss || state.currentWaveIsWarden));
 
         if (Array.isArray(msg.players)) {
           for (const ps of msg.players) {
@@ -7069,6 +7126,8 @@ import {
       syncControlOverlays();
       titleGate.startTransition();
       sfx.gateOpen();
+      music.unlock();
+      syncMusicState();
       return;
     }
 
@@ -7198,6 +7257,7 @@ import {
     hidePauseConfirm();
     state.mode = 'title';
     state.coopMenuOpen = false;
+    syncMusicState();
     clearHudIntro();
     clearKeycapHint();
     resetArenaBackdropForTitle(false);
@@ -7374,6 +7434,7 @@ import {
     state.currentWaveTitle = def.title;
     state.currentWaveIsBoss = Boolean(def.isBossWave);
     state.currentWaveIsWarden = Boolean(def.isWardenWave);
+    syncMusicState();
     state.pendingGroups = def.groups.map((g, gIdx) => ({
       ...g,
       groupIndex: g.groupIndex ?? gIdx,
@@ -10087,7 +10148,7 @@ import {
             safeSetStorage('sanctum_pb_wave', String(state.pbWavesCleared));
             syncTitlePb();
           }
-          sfx.waveClear(Boolean(state.currentWaveIsBoss || state.currentWaveIsWarden));
+          sfx.waveClear(Boolean(state.currentWaveIsBoss || state.currentWaveIsWarden)); music.playWaveClearStinger(Boolean(state.currentWaveIsBoss || state.currentWaveIsWarden));
         }
         state.waveClearDelay += dt;
         const transitionWait = state.currentWaveIsBoss || state.currentWaveIsWarden ? 1.45 : 0.85;
@@ -10293,6 +10354,7 @@ import {
   function endRun() {
     state.mode = 'gameover';
     state.coopMenuOpen = false;
+    music.playGameOverStinger();
     clearHudIntro();
     clearKeycapHint();
     resetTouchInputs();
@@ -13392,6 +13454,7 @@ import {
   window.addEventListener('blur', clearAllTransientInputs);
   window.addEventListener('pagehide', clearAllTransientInputs);
   document.addEventListener('visibilitychange', () => {
+    music.setTabHidden(Boolean(document.hidden));
     if (document.hidden) {
       clearAllTransientInputs();
     } else {
@@ -13849,6 +13912,7 @@ import {
 
   function toggleMute() {
     sfx.muted = !sfx.muted;
+    music.setMuted(sfx.muted);
     if (ui.iconSoundOn && ui.iconSoundOff) {
       ui.iconSoundOn.classList.toggle('hidden', sfx.muted);
       ui.iconSoundOff.classList.toggle('hidden', !sfx.muted);
@@ -13901,6 +13965,25 @@ import {
     e.preventDefault();
     e.stopPropagation();
     userSettings.sfxVol = clamp(next, 0, 100);
+    saveUserSettings();
+    applyUserSettings();
+  });
+  ui.setMusicVol?.addEventListener('input', (e) => {
+    music.unlock();
+    userSettings.musicVol = normalizeVolume(Number(e.target.value), 0);
+    saveUserSettings();
+    applyUserSettings();
+  });
+  ui.setMusicVol?.addEventListener('keydown', (e) => {
+    const current = normalizeVolume(userSettings.musicVol, 60);
+    let next;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') next = current + 5;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') next = current - 5;
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+    music.unlock();
+    userSettings.musicVol = clamp(next, 0, 100);
     saveUserSettings();
     applyUserSettings();
   });
@@ -14158,6 +14241,7 @@ import {
     input,
     atlas,
     sfx,
+    music,
     net,
     postFx,
     triggerChromaJolt,
@@ -14311,6 +14395,7 @@ import {
     updateSimulation(dt);
     renderArena();
     if (titleGate) {
+      syncMusicState();
       if (state.mode === 'title' || state.mode === 'entering') {
         ui.gateCanvas?.classList.remove('hidden');
         const done = titleGate.update(dt);
