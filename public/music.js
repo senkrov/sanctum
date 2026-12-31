@@ -13,7 +13,7 @@ export const SOUNDPACKS = Object.freeze([bloodRave, darksynth, chipMetal]);
 export const SOUNDPACK_MAP = Object.freeze(
   Object.fromEntries(SOUNDPACKS.map((p) => [p.id, p]))
 );
-export const DEFAULT_SOUNDPACK_ID = 'blood-rave';
+export const DEFAULT_SOUNDPACK_ID = 'chip-metal';
 
 const ROOT_NOTES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
 const SCALES = {

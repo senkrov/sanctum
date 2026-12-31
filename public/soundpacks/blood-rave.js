@@ -112,6 +112,18 @@ export default {
   name: 'BLOOD RAVE',
   tagline: 'Fast-paced retro-gritty EDM battle',
   gainTrim: 1.28,
+  sfx: {
+    style: 'blood-rave',
+    leadWave: 'sawtooth',
+    accentWave: 'square',
+    bodyWave: 'sine',
+    filterHz: 9400,
+    grit: 0.44,
+    pitchMult: 0.98,
+    fxWet: 0.14,
+    gatedTail: false,
+    gainTrim: 0.98
+  },
   synth: {
     grit: 0.26,
     filterCutoff: 15500,

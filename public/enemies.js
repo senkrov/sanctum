@@ -2144,7 +2144,13 @@ export function collectSustainPickup(ctx, pickup, collectorPlayer) {
   const healAmt = Math.max(1, Math.round(def.healAmount || 10));
   collector.hp = Math.min(collector.maxHp, collector.hp + healAmt);
   collector.hpTrail = Math.max(collector.hpTrail || 0, collector.hp);
-  nctx.sfx?.pickup?.(false);
+  if (def.id === 'hp_vial' && typeof nctx.sfx?.pickupVial === 'function') {
+    nctx.sfx.pickupVial();
+  } else if (typeof nctx.sfx?.pickupOrb === 'function') {
+    nctx.sfx.pickupOrb();
+  } else {
+    nctx.sfx?.pickup?.(false);
+  }
   nctx.spawnPixels(fxX, fxY, 10, def.color || '#7df4a8', 165);
   emitArenaPopup(
     nctx,
@@ -2642,7 +2648,7 @@ export function evaluateEnemyDamageModifiers(
         const shieldDist = (enemy.radius || 18) + 5;
         const sx = enemy.x + Math.cos(guardAng) * shieldDist;
         const sy = enemy.y - 6 + Math.sin(guardAng) * shieldDist;
-        nctx.sfx?.shieldDeflect?.();
+        (nctx.sfx?.shieldbearerBlock ? nctx.sfx.shieldbearerBlock() : nctx.sfx?.shieldDeflect?.());
         nctx.spawnPixels(sx, sy, 7, '#f4cc7a', 175, incomingFromAng, 0.82);
         nctx.spawnPixels(sx, sy, 5, '#d8e2ec', 145, incomingFromAng, 0.58);
       }
@@ -3195,6 +3201,9 @@ function updateRegularMeleeArchetype(nctx, e, dt, director) {
       e.parryable = true;
       e.aiTimer = 0.20;
       if (e.type === 'censer') nctx.sfx?.miasmaWave?.();
+      else if (e.type === 'bomber') nctx.sfx?.bomberFuse?.();
+      else if (e.type === 'chanter') nctx.sfx?.chanterCast?.();
+      else if (e.type === 'lancer') nctx.sfx?.lancerCharge?.();
     }
   } else if (e.aiState === 'strike') {
     e.aiTimer -= dt;
@@ -4542,6 +4551,7 @@ const lancerArchetypeHandler = {
         nctx.sfx?.slash?.(1, 1.35);
 
         // Elite Twist: 25 HP reflectable dusk-pike projectile (380 px/s)
+        nctx.sfx?.projectileFire?.();
         nctx.state.projectiles.push({
           kind: 'glaive_lance',
           tier: 'standard',
@@ -5021,6 +5031,7 @@ const acolyteArchetypeHandler = {
           const ang = e.strikeAngle + off;
           // Staggered chevron muzzle offset for Elite 3-orb crossfire fan
           const muzzleDist = e.isElite && off === 0 ? 25 : 16;
+          nctx.sfx?.projectileFire?.();
           nctx.state.projectiles.push({
             kind: 'orb',
             tier: 'standard',
@@ -6280,6 +6291,7 @@ const bossWardenHandler = {
   update(nctx, b, dt, director) {
     if (!b.enraged && b.hp <= b.maxHp * 0.5) {
       b.enraged = true;
+      nctx.sfx?.bossPhaseChange?.();
       b.enrageSpeed = 178;
       b.speed = 178;
       triggerBossPhaseBurst(nctx, b, { color: '#e02443', maxR: 205, staggerImmune: 1.4 });
@@ -6684,6 +6696,7 @@ const bossArchonHandler = {
   update(nctx, b, dt, director) {
     if (!b.enraged && b.hp <= b.maxHp * 0.5) {
       b.enraged = true;
+      nctx.sfx?.bossPhaseChange?.();
       b.enrageSpeed = 166;
       b.speed = 166;
       triggerBossPhaseBurst(nctx, b, { color: '#e02443', maxR: 205, staggerImmune: 1.4 });
@@ -7067,6 +7080,7 @@ const bossTwinbladeHandler = {
   update(nctx, b, dt, director) {
     if (!b.enraged && b.hp <= b.maxHp * 0.5) {
       b.enraged = true;
+      nctx.sfx?.bossPhaseChange?.();
       b.enrageSpeed = 232;
       b.speed = 232;
       triggerBossPhaseBurst(nctx, b, { color: '#e02443', maxR: 205, staggerImmune: 1.4 });
@@ -7415,6 +7429,7 @@ const bossReaperHandler = {
   update(nctx, b, dt, director) {
     if (!b.enraged && b.hp <= b.maxHp * 0.5) {
       b.enraged = true;
+      nctx.sfx?.bossPhaseChange?.();
       b.enrageSpeed = 192;
       b.speed = 192;
       triggerBossPhaseBurst(nctx, b, { color: '#e02443', maxR: 215, staggerImmune: 1.5 });
@@ -8111,12 +8126,14 @@ const bossSovereignHandler = {
     if ((b.phase || 1) < 2 && b.hp <= b.maxHp * 0.66) {
       b.phase = 2;
       b.enraged = true;
+      nctx.sfx?.bossPhaseChange?.();
       b.phaseSpeedMult = 1.10;
       transitionedPhase = 2;
     }
     if ((b.phase || 1) < 3 && b.hp <= b.maxHp * 0.33) {
       b.phase = 3;
       b.enraged = true;
+      nctx.sfx?.bossPhaseChange?.();
       b.phaseSpeedMult = 1.20;
       transitionedPhase = 3;
     }
@@ -8606,6 +8623,7 @@ const midbossGatekeeperHandler = {
   update(nctx, b, dt, director) {
     if (!b.enraged && b.hp <= b.maxHp * 0.5) {
       b.enraged = true;
+      nctx.sfx?.bossPhaseChange?.();
       triggerBossPhaseBurst(nctx, b, { color: '#ff9836', maxR: 185, staggerImmune: 1.2, shake: 4.8 });
     }
 
@@ -8881,6 +8899,7 @@ const midbossPriorHandler = {
   update(nctx, b, dt, director) {
     if (!b.enraged && b.hp <= b.maxHp * 0.5) {
       b.enraged = true;
+      nctx.sfx?.bossPhaseChange?.();
       triggerBossPhaseBurst(nctx, b, { color: '#e02443', maxR: 185, staggerImmune: 1.2, shake: 4.8 });
     }
 
@@ -9482,6 +9501,7 @@ const midbossInquisitorHandler = {
   update(nctx, b, dt, director) {
     if (!b.enraged && b.hp <= b.maxHp * 0.5) {
       b.enraged = true;
+      nctx.sfx?.bossPhaseChange?.();
       triggerBossPhaseBurst(nctx, b, { color: '#ff9836', maxR: 185, staggerImmune: 1.2, shake: 4.8 });
     }
 
@@ -9830,6 +9850,7 @@ const midbossCrimsonHandHandler = {
   update(nctx, b, dt, director) {
     if (!b.enraged && b.hp <= b.maxHp * 0.5) {
       b.enraged = true;
+      nctx.sfx?.bossPhaseChange?.();
       triggerBossPhaseBurst(nctx, b, { color: '#e02443', maxR: 195, staggerImmune: 1.2, shake: 5.0 });
     }
 

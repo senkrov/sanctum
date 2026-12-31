@@ -111,6 +111,18 @@ export default {
   name: 'IRON 8-BIT',
   tagline: '8-bit chiptune thrash metal & shred leads',
   gainTrim: 1.62,
+  sfx: {
+    style: 'iron-8bit',
+    leadWave: 'pulse25',
+    accentWave: 'pulse12',
+    bodyWave: 'triangle',
+    filterHz: 11500,
+    grit: 0.26,
+    pitchMult: 1.0,
+    fxWet: 0.0,
+    gatedTail: false,
+    gainTrim: 1.0
+  },
   synth: {
     grit: 0.34,
     filterCutoff: 16500,

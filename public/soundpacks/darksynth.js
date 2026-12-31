@@ -110,6 +110,18 @@ export default {
   name: 'NIGHTCRYPT',
   tagline: 'Driving cyber-gothic darksynth & choir pads',
   gainTrim: 1.26,
+  sfx: {
+    style: 'nightcrypt',
+    leadWave: 'sawtooth',
+    accentWave: 'pulse25',
+    bodyWave: 'triangle',
+    filterHz: 7200,
+    grit: 0.30,
+    pitchMult: 0.93,
+    fxWet: 0.26,
+    gatedTail: true,
+    gainTrim: 1.04
+  },
   synth: {
     grit: 0.22,
     filterCutoff: 13800,
