@@ -3454,11 +3454,11 @@ import {
   function applyUnifiedUiScale(vw, vh) {
     const minDim = Math.min(vw, vh);
     let base = 1.0;
-    if (minDim >= 1000) base = 1.06;
-    else if (minDim >= 700) base = 1.0;
-    else if (minDim >= 520) base = 0.90;
-    else base = 0.82;
-    const finalScale = clamp(base * getUserUiScaleMult(), 0.72, 1.24);
+    if (minDim >= 950) base = 1.45;
+    else if (minDim >= 680) base = 1.12;
+    else if (minDim >= 520) base = 0.94;
+    else base = 0.80;
+    const finalScale = clamp(base * getUserUiScaleMult(), 0.68, 1.65);
     document.documentElement.style.setProperty('--ui-scale', finalScale.toFixed(3));
   }
 
@@ -7129,15 +7129,63 @@ import {
     completePlayTransition();
   }
 
+  function getActiveMenuModal() {
+    const modals = [ui.rotatePrompt, ui.settingsScreen, ui.pauseScreen, ui.endScreen];
+    for (const m of modals) {
+      if (m && !m.classList.contains('hidden')) return m;
+    }
+    return null;
+  }
+
+  function getModalMenuItems(modal) {
+    if (!modal) return [];
+    if (modal === ui.pauseScreen && ui.pauseConfirmBox && !ui.pauseConfirmBox.classList.contains('hidden')) {
+      return Array.from(ui.pauseConfirmBox.querySelectorAll('.px-menu-item')).filter((el) => !el.disabled);
+    }
+    return Array.from(modal.querySelectorAll('.px-menu-item')).filter(
+      (el) => !el.disabled && !el.closest('.hidden')
+    );
+  }
+
+  function setModalSelection(modal, targetEl) {
+    const items = getModalMenuItems(modal);
+    if (items.length === 0) return;
+    const chosen = targetEl && items.includes(targetEl) ? targetEl : items[0];
+    for (const el of modal.querySelectorAll('.px-menu-item.is-selected')) {
+      el.classList.remove('is-selected');
+    }
+    chosen.classList.add('is-selected');
+  }
+
+  function moveModalSelection(modal, delta) {
+    const items = getModalMenuItems(modal);
+    if (items.length === 0) return;
+    let idx = items.findIndex((el) => el.classList.contains('is-selected'));
+    if (idx === -1) idx = 0;
+    else idx = (idx + delta + items.length) % items.length;
+    setModalSelection(modal, items[idx]);
+  }
+
+  document.addEventListener('pointerover', (e) => {
+    const item = e.target && e.target.closest ? e.target.closest('.px-menu-item') : null;
+    if (!item) return;
+    const modal = item.closest('.modal-screen');
+    if (modal) setModalSelection(modal, item);
+  });
+
   function hidePauseConfirm() {
     pendingPauseConfirm = null;
     ui.pauseConfirmBox?.classList.add('hidden');
+    if (ui.pauseScreen && !ui.pauseScreen.classList.contains('hidden')) {
+      setModalSelection(ui.pauseScreen, ui.btnResume);
+    }
   }
 
   function requestPauseConfirm(action, msg) {
     pendingPauseConfirm = action;
     if (ui.pauseConfirmMsg) ui.pauseConfirmMsg.textContent = msg;
     ui.pauseConfirmBox?.classList.remove('hidden');
+    if (ui.pauseScreen) setModalSelection(ui.pauseScreen, ui.btnPauseConfirmYes);
   }
 
   function returnToTitleScreen() {
@@ -13150,6 +13198,29 @@ import {
         skipPlayTransition();
       }
       return;
+    }
+
+    const activeModal = getActiveMenuModal();
+    if (activeModal && !isTextInputFocused()) {
+      if (e.code === 'ArrowDown' || e.code === 'KeyS' || e.code === 'ArrowRight' || e.code === 'KeyD') {
+        e.preventDefault();
+        moveModalSelection(activeModal, 1);
+        return;
+      }
+      if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'ArrowLeft' || e.code === 'KeyA') {
+        e.preventDefault();
+        moveModalSelection(activeModal, -1);
+        return;
+      }
+      if (e.code === 'Enter' || e.code === 'Space') {
+        const items = getModalMenuItems(activeModal);
+        const sel = items.find((el) => el.classList.contains('is-selected')) || items[0];
+        if (sel) {
+          e.preventDefault();
+          sel.click();
+          return;
+        }
+      }
     }
 
     if (e.code === 'Enter') {

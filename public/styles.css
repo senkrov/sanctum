@@ -4604,3 +4604,543 @@ body.reduce-motion *::after {
 .pause-card .pause-actions-stack {
   gap: 10px !important;
 }
+
+
+/* ==========================================================================
+   SANCTUM — PASS 2: CARVED STONE TABLET MODALS, DIEGETIC BLADE-CURSOR MENUS,
+   3X READABLE MINIMAL HUD AT 1080P & CARVED PIXEL KEYCAPS
+   ========================================================================== */
+
+/* 1. CARVED 9-SLICE PIXEL STONE-AND-IRON TABLET FOR ALL MODALS */
+.modal-screen {
+  background: rgba(9, 7, 11, 0.78) !important;
+}
+
+.px-panel {
+  border-style: solid !important;
+  border-width: 18px !important;
+  border-image-source: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2048%2048%22%20width%3D%2248%22%20height%3D%2248%22%20shape-rendering%3D%22crispEdges%22%3E%20%3C!--%20Chipped%20outer%20void%20silhouette%20(corners%20stepped%20inward%20by%202px!)%20--%3E%20%3Crect%20x%3D%222%22%20y%3D%220%22%20width%3D%2244%22%20height%3D%2248%22%20fill%3D%22%2309070b%22%2F%3E%20%3Crect%20x%3D%220%22%20y%3D%222%22%20width%3D%2248%22%20height%3D%2244%22%20fill%3D%22%2309070b%22%2F%3E%20%3C!--%20Outer%20weathered%20stone%20rim%20--%3E%20%3Crect%20x%3D%223%22%20y%3D%221%22%20width%3D%2242%22%20height%3D%2246%22%20fill%3D%22%23342e36%22%2F%3E%20%3Crect%20x%3D%221%22%20y%3D%223%22%20width%3D%2246%22%20height%3D%2242%22%20fill%3D%22%23342e36%22%2F%3E%20%3C!--%20Top%20%26%20left%20lit%20stone%20chisel%20highlights%20--%3E%20%3Crect%20x%3D%224%22%20y%3D%221%22%20width%3D%2240%22%20height%3D%221%22%20fill%3D%22%23585058%22%2F%3E%20%3Crect%20x%3D%221%22%20y%3D%224%22%20width%3D%221%22%20height%3D%2240%22%20fill%3D%22%23585058%22%2F%3E%20%3C!--%20Masonry%20mortar%20notches%20along%20borders%20--%3E%20%3Crect%20x%3D%2215%22%20y%3D%221%22%20width%3D%221%22%20height%3D%223%22%20fill%3D%22%2309070b%22%2F%3E%20%3Crect%20x%3D%2232%22%20y%3D%221%22%20width%3D%221%22%20height%3D%223%22%20fill%3D%22%2309070b%22%2F%3E%20%3Crect%20x%3D%2215%22%20y%3D%2244%22%20width%3D%221%22%20height%3D%223%22%20fill%3D%22%2309070b%22%2F%3E%20%3Crect%20x%3D%2232%22%20y%3D%2244%22%20width%3D%221%22%20height%3D%223%22%20fill%3D%22%2309070b%22%2F%3E%20%3Crect%20x%3D%221%22%20y%3D%2215%22%20width%3D%223%22%20height%3D%221%22%20fill%3D%22%2309070b%22%2F%3E%20%3Crect%20x%3D%221%22%20y%3D%2232%22%20width%3D%223%22%20height%3D%221%22%20fill%3D%22%2309070b%22%2F%3E%20%3Crect%20x%3D%2244%22%20y%3D%2215%22%20width%3D%223%22%20height%3D%221%22%20fill%3D%22%2309070b%22%2F%3E%20%3Crect%20x%3D%2244%22%20y%3D%2232%22%20width%3D%223%22%20height%3D%221%22%20fill%3D%22%2309070b%22%2F%3E%20%3C!--%20Inner%20dark%20iron%20recess%20%26%20stone%20slab%20interior%20--%3E%20%3Crect%20x%3D%224%22%20y%3D%224%22%20width%3D%2240%22%20height%3D%2240%22%20fill%3D%22%231d1921%22%2F%3E%20%3Crect%20x%3D%225%22%20y%3D%225%22%20width%3D%2238%22%20height%3D%2238%22%20fill%3D%22%2309070b%22%2F%3E%20%3Crect%20x%3D%226%22%20y%3D%226%22%20width%3D%2236%22%20height%3D%2236%22%20fill%3D%22%230f0c12%22%2F%3E%20%3C!--%20Corner%20iron%20brackets%20%2B%20pale%20bone%20rivets%20--%3E%20%3Crect%20x%3D%222%22%20y%3D%222%22%20width%3D%227%22%20height%3D%222%22%20fill%3D%22%23585058%22%2F%3E%20%3Crect%20x%3D%222%22%20y%3D%222%22%20width%3D%222%22%20height%3D%227%22%20fill%3D%22%23585058%22%2F%3E%20%3Crect%20x%3D%224%22%20y%3D%224%22%20width%3D%222%22%20height%3D%222%22%20fill%3D%22%23d0c8cc%22%2F%3E%20%3Crect%20x%3D%2239%22%20y%3D%222%22%20width%3D%227%22%20height%3D%222%22%20fill%3D%22%23585058%22%2F%3E%20%3Crect%20x%3D%2244%22%20y%3D%222%22%20width%3D%222%22%20height%3D%227%22%20fill%3D%22%23585058%22%2F%3E%20%3Crect%20x%3D%2242%22%20y%3D%224%22%20width%3D%222%22%20height%3D%222%22%20fill%3D%22%23d0c8cc%22%2F%3E%20%3Crect%20x%3D%222%22%20y%3D%2244%22%20width%3D%227%22%20height%3D%222%22%20fill%3D%22%23585058%22%2F%3E%20%3Crect%20x%3D%222%22%20y%3D%2239%22%20width%3D%222%22%20height%3D%227%22%20fill%3D%22%23585058%22%2F%3E%20%3Crect%20x%3D%224%22%20y%3D%2242%22%20width%3D%222%22%20height%3D%222%22%20fill%3D%22%238a8086%22%2F%3E%20%3Crect%20x%3D%2239%22%20y%3D%2244%22%20width%3D%227%22%20height%3D%222%22%20fill%3D%22%23585058%22%2F%3E%20%3Crect%20x%3D%2244%22%20y%3D%2239%22%20width%3D%222%22%20height%3D%227%22%20fill%3D%22%23585058%22%2F%3E%20%3Crect%20x%3D%2242%22%20y%3D%2242%22%20width%3D%222%22%20height%3D%222%22%20fill%3D%22%238a8086%22%2F%3E%20%3C%2Fsvg%3E") !important;
+  border-image-slice: 12 fill !important;
+  border-image-width: 24px !important;
+  border-image-repeat: stretch !important;
+  background: transparent !important;
+  box-shadow: 0 10px 0 rgba(9, 7, 11, 0.85) !important;
+  border-radius: 0 !important;
+  padding: calc(10px * var(--ui-scale)) calc(18px * var(--ui-scale)) calc(14px * var(--ui-scale)) !important;
+  max-width: min(94vw, calc(420px * var(--ui-scale))) !important;
+  image-rendering: pixelated;
+}
+
+/* Remove old CSS square rivets — the 9-slice pixel stone frame draws authentic chipped corners & rivets */
+.px-panel::before,
+.px-panel::after {
+  display: none !important;
+}
+
+.panel-crest {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin-bottom: calc(4px * var(--ui-scale));
+  image-rendering: pixelated;
+}
+
+.panel-crest svg {
+  width: calc(36px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
+  image-rendering: pixelated;
+}
+
+.modal-heading {
+  font-size: clamp(16px, calc(20px * var(--ui-scale)), 30px) !important;
+  letter-spacing: 0.18em !important;
+  padding-left: 0.18em;
+  text-align: center;
+  color: var(--white) !important;
+  text-shadow:
+    0 3px 0 var(--crimson-lo),
+    2px 2px 0 var(--border-dark),
+    -1px -1px 0 var(--border-dark) !important;
+}
+
+.modal-rule {
+  width: 84%;
+  height: 2px;
+  margin: calc(6px * var(--ui-scale)) auto calc(12px * var(--ui-scale));
+  background: var(--border-iron);
+  box-shadow: 0 2px 0 var(--border-dark);
+  position: relative;
+}
+
+.modal-rule::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -3px;
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  background: var(--crimson-hi);
+  border: 1px solid var(--border-dark);
+  transform: rotate(45deg);
+}
+
+.modal-rule-blood {
+  background: var(--crimson);
+}
+
+/* 2. DIEGETIC BLADE-CURSOR TEXT MENU ITEMS (ZERO FILLED WEB BUTTONS!) */
+.diegetic-menu {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(4px * var(--ui-scale));
+}
+
+.px-menu-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(8px * var(--ui-scale));
+  min-width: min(100%, calc(220px * var(--ui-scale)));
+  padding: calc(7px * var(--ui-scale)) calc(18px * var(--ui-scale));
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 2px solid transparent !important;
+  box-shadow: none !important;
+  color: var(--muted);
+  font-family: var(--font-px);
+  font-size: clamp(11px, calc(14px * var(--ui-scale)), 21px);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  text-shadow: 2px 2px 0 var(--border-dark);
+  cursor: pointer;
+  transition: color 50ms steps(2), transform 50ms steps(2), border-color 50ms steps(2);
+}
+
+.px-menu-item::before,
+.px-menu-item::after {
+  content: "";
+  display: inline-block;
+  font-size: 1em;
+  color: var(--crimson-hi);
+  opacity: 0;
+  transition: opacity 50ms steps(2), transform 60ms steps(2);
+}
+.px-menu-item::before { content: "\00BB"; transform: translateX(4px); }
+.px-menu-item::after  { content: "\00AB"; transform: translateX(-4px); }
+
+.px-menu-item.px-menu-primary {
+  color: var(--white);
+}
+
+.px-menu-item.px-menu-blood {
+  color: var(--crimson-hi);
+}
+
+.px-menu-item.px-menu-muted {
+  color: var(--muted-dim);
+  font-size: clamp(10px, calc(12px * var(--ui-scale)), 17px);
+}
+
+.px-menu-item:hover,
+.px-menu-item:focus-visible,
+.px-menu-item.is-selected {
+  color: var(--white) !important;
+  background: rgba(112, 10, 24, 0.24) !important;
+  border-bottom-color: var(--crimson-hi) !important;
+  outline: none !important;
+}
+
+.px-menu-item:hover::before,
+.px-menu-item:focus-visible::before,
+.px-menu-item.is-selected::before {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.px-menu-item:hover::after,
+.px-menu-item:focus-visible::after,
+.px-menu-item.is-selected::after {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.px-menu-item:active {
+  transform: translateY(2px) !important;
+}
+
+/* Inline Carved Confirm Block inside Pause Tablet (NO filled red box!) */
+.pause-confirm-box {
+  width: 100%;
+  margin-top: calc(6px * var(--ui-scale));
+  padding: calc(4px * var(--ui-scale)) 0 0 !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(6px * var(--ui-scale));
+}
+
+.pause-confirm-msg {
+  font-size: clamp(10px, calc(12px * var(--ui-scale)), 16px) !important;
+  color: var(--gold) !important;
+  letter-spacing: 0.12em;
+  text-shadow: 2px 2px 0 var(--border-dark);
+}
+
+.pause-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(14px * var(--ui-scale));
+}
+
+.pause-confirm-actions .px-menu-item {
+  min-width: auto;
+  padding: calc(5px * var(--ui-scale)) calc(12px * var(--ui-scale));
+}
+
+/* Convert remaining modal .px-btn (Co-op Create/Join/OK/GO, End Save) into carved diegetic stone items — zero filled web bars! */
+.modal-screen .px-btn {
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 2px solid var(--border-iron) !important;
+  box-shadow: none !important;
+  color: var(--bone) !important;
+  padding: calc(7px * var(--ui-scale)) calc(12px * var(--ui-scale)) !important;
+  font-size: clamp(10px, calc(13px * var(--ui-scale)), 18px) !important;
+  letter-spacing: 0.14em !important;
+}
+
+.modal-screen .px-btn-primary {
+  color: var(--white) !important;
+  border-bottom: 2px solid var(--crimson-hi) !important;
+  background: rgba(112, 10, 24, 0.28) !important;
+}
+
+.modal-screen .px-btn:hover:not(:disabled),
+.modal-screen .px-btn:focus-visible:not(:disabled) {
+  color: var(--white) !important;
+  background: rgba(112, 10, 24, 0.36) !important;
+  border-bottom-color: var(--crimson-hi) !important;
+}
+
+/* Carved stone channel inputs (NO boxed web inputs!) */
+.modal-screen .px-input {
+  background: rgba(9, 7, 11, 0.75) !important;
+  border: none !important;
+  border-bottom: 2px solid var(--border-steel) !important;
+  border-top: 2px solid var(--border-dark) !important;
+  box-shadow: none !important;
+  padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale)) !important;
+  font-size: clamp(11px, calc(13px * var(--ui-scale)), 18px) !important;
+}
+
+.modal-screen .px-input:focus {
+  border-bottom-color: var(--crimson-hi) !important;
+}
+
+/* Back arrow icon inside carved stone tablets: bare bone chevron, no box */
+.px-panel-back {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  color: var(--muted) !important;
+  top: calc(10px * var(--ui-scale)) !important;
+  left: calc(10px * var(--ui-scale)) !important;
+}
+
+.px-panel-back:hover,
+.px-panel-back:focus-visible {
+  color: var(--crimson-hi) !important;
+  transform: translateX(-2px);
+}
+
+/* Game Over carved stat strip & clean action stack */
+.end-card .summary-grid,
+.end-card .end-summary-strip {
+  background: transparent !important;
+  border: none !important;
+  border-top: 2px solid var(--border-iron) !important;
+  border-bottom: 2px solid var(--border-iron) !important;
+  box-shadow: none !important;
+}
+
+.end-card .modal-actions {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  gap: calc(4px * var(--ui-scale)) !important;
+  width: 100%;
+}
+
+/* Hall of Blood — diegetic text tabs (no filled red tab boxes!) & carved ledger rows */
+#leaderboard-screen .px-panel {
+  max-width: min(95vw, calc(520px * var(--ui-scale))) !important;
+}
+
+.lb-tabs {
+  border-bottom: 2px solid var(--border-iron);
+  padding-bottom: 4px;
+  gap: calc(16px * var(--ui-scale)) !important;
+  justify-content: center;
+}
+
+.lb-tab {
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 2px solid transparent !important;
+  box-shadow: none !important;
+  color: var(--muted-dim) !important;
+  padding: 4px 10px !important;
+  font-size: clamp(10px, calc(12px * var(--ui-scale)), 17px) !important;
+  letter-spacing: 0.14em !important;
+}
+
+.lb-tab:hover {
+  color: var(--white) !important;
+}
+
+.lb-tab.active {
+  background: transparent !important;
+  color: var(--white) !important;
+  border-bottom-color: var(--crimson-hi) !important;
+}
+
+.lb-row {
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 1px solid var(--border-iron) !important;
+  box-shadow: none !important;
+  padding: calc(6px * var(--ui-scale)) 4px !important;
+}
+
+.lb-row:nth-child(even) {
+  background: rgba(29, 25, 33, 0.35) !important;
+}
+
+/* Settings — carved stone channels & diegetic text toggles (NO nested boxes!) */
+.settings-card {
+  max-width: min(94vw, calc(430px * var(--ui-scale))) !important;
+}
+
+.settings-section {
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 1px solid var(--border-iron) !important;
+  padding: calc(6px * var(--ui-scale)) 0 calc(10px * var(--ui-scale)) !important;
+  margin-bottom: calc(6px * var(--ui-scale)) !important;
+}
+
+.settings-section-title {
+  border-bottom: none !important;
+  color: var(--crimson-hi) !important;
+  font-size: clamp(9px, calc(11px * var(--ui-scale)), 15px) !important;
+}
+
+.settings-label,
+.settings-val {
+  font-size: clamp(10px, calc(12px * var(--ui-scale)), 16px) !important;
+}
+
+.settings-seg {
+  gap: calc(8px * var(--ui-scale)) !important;
+}
+
+.settings-seg-btn {
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 2px solid transparent !important;
+  color: var(--muted-dim) !important;
+  padding: 4px 6px !important;
+  font-size: clamp(9px, calc(11px * var(--ui-scale)), 15px) !important;
+}
+
+.settings-seg-btn:hover {
+  color: var(--white) !important;
+}
+
+.settings-seg-btn.active {
+  background: transparent !important;
+  color: var(--white) !important;
+  border-bottom-color: var(--crimson-hi) !important;
+}
+
+.settings-toggle-btn {
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 2px solid var(--border-iron) !important;
+  min-width: 56px !important;
+}
+
+.settings-toggle-btn.is-on {
+  background: transparent !important;
+  color: var(--crimson-hi) !important;
+  border-bottom-color: var(--crimson-hi) !important;
+}
+
+.settings-footer {
+  justify-content: center !important;
+  gap: calc(18px * var(--ui-scale)) !important;
+  margin-top: calc(8px * var(--ui-scale)) !important;
+}
+
+.settings-footer .px-menu-item {
+  min-width: auto;
+}
+
+/* ==========================================================================
+   3. MINIMAL LABEL-FREE HUD — ~3X LARGER AT 1080P WITH GENEROUS EDGE MARGINS
+   ========================================================================== */
+#hud {
+  padding: max(calc(16px * var(--ui-scale)), env(safe-area-inset-top, 14px))
+           max(calc(20px * var(--ui-scale)), var(--safe-inset-x)) 0 !important;
+}
+
+.hud-left {
+  gap: calc(7px * var(--ui-scale)) !important;
+}
+
+.px-bar-row,
+.stamina-row {
+  gap: calc(9px * var(--ui-scale)) !important;
+}
+
+/* Drop the unreadable numeric HP readout for a truly minimal, label-free HUD */
+#hp-num,
+.px-bar-num.hp-num-large {
+  display: none !important;
+}
+
+.hud-bar-icon {
+  width: clamp(14px, calc(18px * var(--ui-scale)), 28px) !important;
+  height: clamp(14px, calc(18px * var(--ui-scale)), 28px) !important;
+  filter: drop-shadow(2px 2px 0 var(--border-dark)) !important;
+}
+
+/* High-specificity override so legacy desktop media query cannot shrink the bars! */
+body #hud .px-bar.hp-track,
+body:not(.touch-active):not(.compact-vh) #hud .hp-track {
+  width: clamp(150px, calc(230px * var(--ui-scale)), 350px) !important;
+  height: clamp(14px, calc(18px * var(--ui-scale)), 28px) !important;
+  background: var(--bg-void) !important;
+  border: 3px solid var(--border-steel) !important;
+  box-shadow:
+    0 3px 0 var(--border-dark),
+    0 0 0 2px var(--border-dark),
+    inset 0 2px 0 var(--bg-abyss) !important;
+  border-radius: 0 !important;
+}
+
+body #hud .px-bar.shield-track,
+body:not(.touch-active):not(.compact-vh) #hud .shield-track {
+  width: clamp(110px, calc(168px * var(--ui-scale)), 256px) !important;
+  height: clamp(10px, calc(13px * var(--ui-scale)), 20px) !important;
+  background: var(--bg-void) !important;
+  border: 2px solid var(--border-iron) !important;
+  box-shadow:
+    0 3px 0 var(--border-dark),
+    0 0 0 2px var(--border-dark) !important;
+  border-radius: 0 !important;
+}
+
+body #hud .dash-pips,
+body:not(.touch-active):not(.compact-vh) #hud .dash-pips {
+  gap: calc(7px * var(--ui-scale)) !important;
+}
+
+body #hud .dash-pip,
+body:not(.touch-active):not(.compact-vh) #hud .dash-pip {
+  width: clamp(26px, calc(40px * var(--ui-scale)), 62px) !important;
+  height: clamp(9px, calc(11px * var(--ui-scale)), 17px) !important;
+  background: var(--bg-void) !important;
+  border: 2px solid var(--border-iron) !important;
+  box-shadow:
+    0 3px 0 var(--border-dark),
+    0 0 0 2px var(--border-dark) !important;
+  border-radius: 0 !important;
+}
+
+/* Top-right iron utility buttons scaled cleanly with --ui-scale */
+#hud .px-icon-btn,
+.title-top-utils .px-icon-btn {
+  width: clamp(32px, calc(34px * var(--ui-scale)), 52px) !important;
+  height: clamp(32px, calc(34px * var(--ui-scale)), 52px) !important;
+  border: 2px solid var(--border-steel) !important;
+  box-shadow: 0 3px 0 var(--border-dark), 0 0 0 2px var(--border-dark) !important;
+}
+
+/* ==========================================================================
+   4. CARVED DARK-STONE BOTTOM KEYCAP HINTS & TOUCH CONTROLS
+   ========================================================================== */
+#keycap-overlay {
+  padding: 0 max(calc(20px * var(--ui-scale)), var(--safe-inset-x)) max(calc(18px * var(--ui-scale)), 14px) !important;
+}
+
+#keycap-overlay .keycap {
+  border-radius: 0 !important;
+  background: var(--bg-abyss) !important;
+  border: 2px solid var(--border-steel) !important;
+  box-shadow:
+    0 4px 0 var(--border-dark),
+    0 0 0 2px var(--border-dark),
+    inset 0 2px 0 var(--border-iron) !important;
+}
+
+#keycap-overlay .keycap-face {
+  background: var(--bg-abyss) !important;
+  color: var(--bone) !important;
+  text-shadow: 2px 2px 0 var(--border-dark) !important;
+}
+
+#keycap-overlay .keycap-slash {
+  border-color: var(--crimson) !important;
+}
+#keycap-overlay .keycap-slash .keycap-face {
+  color: var(--crimson-hi) !important;
+}
+
+#keycap-overlay .keycap-shield {
+  border-color: var(--cyan) !important;
+}
+#keycap-overlay .keycap-shield .keycap-face {
+  color: var(--cyan) !important;
+}
+
+#keycap-overlay .keycap-dash {
+  border-color: var(--gold-lo) !important;
+}
+#keycap-overlay .keycap-dash .keycap-face {
+  color: var(--gold) !important;
+}
+
+#keycap-overlay .keycap-group-caption,
+#keycap-overlay .keycap-action-label {
+  text-shadow: 2px 2px 0 var(--border-dark) !important;
+  letter-spacing: 0.14em !important;
+}
+
+/* Compact landscape mobile overrides so carved tablets fit comfortably on 844x390 */
+@media (max-height: 440px) {
+  .px-panel {
+    border-width: 12px !important;
+    border-image-width: 16px !important;
+    padding: 6px 12px 8px !important;
+  }
+  .panel-crest svg {
+    width: 28px;
+    height: 14px;
+  }
+  .px-menu-item {
+    padding: 4px 12px;
+    font-size: 11px;
+  }
+  #hud {
+    padding: 10px 14px 0 !important;
+  }
+}

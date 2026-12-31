@@ -460,6 +460,7 @@
     <!-- Co-op Lobby Modal (1-4 Players) -->
     <section id="lobby-screen" class="modal-screen hidden">
       <div id="lobby-card" class="px-panel lobby-card">
+        <div class="panel-crest" aria-hidden="true"><svg viewBox="0 0 24 12" width="36" height="18" shape-rendering="crispEdges"><rect x="0" y="5" width="7" height="2" fill="#585058"/><rect x="17" y="5" width="7" height="2" fill="#585058"/><rect x="8" y="1" width="8" height="10" fill="#09070b"/><rect x="9" y="2" width="6" height="8" fill="#342e36"/><rect x="10" y="3" width="3" height="6" fill="#f22038"/><rect x="11" y="4" width="3" height="4" fill="#09070b"/><rect x="10" y="3" width="1" height="2" fill="#f8f4f4"/></svg></div>
         <button id="btn-close-lobby" class="px-panel-back lobby-entry-back" type="button" aria-label="Back" title="Back">
           <svg class="panel-back-svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
             <rect x="7" y="3" width="2" height="2" />
@@ -580,64 +581,35 @@
     </section>
 
     <!-- Pause Screen -->
-    <section id="pause-screen" class="modal-screen hidden">
+    <section id="pause-screen" class="modal-screen hidden" data-menu-modal="true">
       <div class="px-panel pause-card">
+        <div class="panel-crest" aria-hidden="true"><svg viewBox="0 0 24 12" width="36" height="18" shape-rendering="crispEdges"><rect x="0" y="5" width="7" height="2" fill="#585058"/><rect x="17" y="5" width="7" height="2" fill="#585058"/><rect x="8" y="1" width="8" height="10" fill="#09070b"/><rect x="9" y="2" width="6" height="8" fill="#342e36"/><rect x="10" y="3" width="3" height="6" fill="#f22038"/><rect x="11" y="4" width="3" height="4" fill="#09070b"/><rect x="10" y="3" width="1" height="2" fill="#f8f4f4"/></svg></div>
         <h2 class="modal-heading">PAUSED</h2>
+        <div class="modal-rule" aria-hidden="true"></div>
 
-        <div class="pause-actions-stack">
-          <div class="pause-primary-row">
-            <button id="btn-resume" class="px-btn px-btn-primary pause-resume-btn" type="button">RESUME</button>
-            <button id="btn-restart-pause" class="px-btn px-btn-secondary pause-restart-btn" type="button" aria-label="Restart" title="Restart">
-              <svg class="pause-restart-svg" viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
-                <rect x="5" y="2" width="5" height="2" />
-                <rect x="3" y="4" width="2" height="2" />
-                <rect x="2" y="6" width="2" height="4" />
-                <rect x="3" y="10" width="2" height="2" />
-                <rect x="5" y="12" width="6" height="2" />
-                <rect x="11" y="10" width="2" height="2" />
-                <rect x="12" y="9" width="2" height="1" />
-                <rect x="10" y="3" width="2" height="1" />
-                <rect x="13" y="2" width="1" height="5" />
-                <rect x="12" y="3" width="1" height="4" />
-                <rect x="11" y="4" width="1" height="3" />
-                <rect x="10" y="5" width="1" height="2" />
-                <rect x="9" y="6" width="5" height="1" />
-              </svg>
-            </button>
-          </div>
-          <div class="pause-secondary-row">
-            <button id="btn-pause-title" class="px-btn px-btn-secondary" type="button">HOME SCREEN</button>
-            <button id="btn-pause-leaderboard" class="px-btn px-btn-blood" type="button">
-              <svg class="blood-btn-icon" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" aria-hidden="true">
-                <rect x="4" y="1" width="1" height="2" fill="#f4cc7a" />
-                <rect x="7" y="1" width="2" height="2" fill="#f4cc7a" />
-                <rect x="11" y="1" width="1" height="2" fill="#f4cc7a" />
-                <rect x="4" y="3" width="8" height="2" fill="#f4cc7a" />
-                <rect x="7" y="6" width="2" height="1" fill="#ff4f6d" />
-                <rect x="6" y="7" width="4" height="2" fill="#e02443" />
-                <rect x="5" y="9" width="6" height="3" fill="#e02443" />
-                <rect x="6" y="12" width="4" height="2" fill="#b81633" />
-                <rect x="7" y="14" width="2" height="1" fill="#8f1027" />
-                <rect x="6" y="9" width="1" height="2" fill="#ffb8c6" />
-              </svg>
-              <span>HALL OF BLOOD</span>
-            </button>
-          </div>
-          <button id="btn-pause-settings" class="px-btn px-btn-secondary" type="button" style="width:100%">SETTINGS</button>
-          <div id="pause-confirm-box" class="pause-confirm-box hidden" role="alertdialog" aria-live="polite">
-            <p id="pause-confirm-msg" class="pause-confirm-msg">RESTART THIS RUN?</p>
-            <div class="pause-confirm-actions">
-              <button id="btn-pause-confirm-no" class="px-btn px-btn-secondary" type="button">CANCEL</button>
-              <button id="btn-pause-confirm-yes" class="px-btn px-btn-primary" type="button">CONFIRM</button>
-            </div>
+        <nav class="diegetic-menu pause-actions-stack" aria-label="Pause menu">
+          <button id="btn-resume" class="px-menu-item px-menu-primary is-selected" type="button">RESUME</button>
+          <button id="btn-restart-pause" class="px-menu-item" type="button">RESTART</button>
+          <button id="btn-pause-settings" class="px-menu-item" type="button">SETTINGS</button>
+          <button id="btn-pause-leaderboard" class="px-menu-item px-menu-blood" type="button">HALL OF BLOOD</button>
+          <button id="btn-pause-title" class="px-menu-item" type="button">HOME SCREEN</button>
+        </nav>
+
+        <div id="pause-confirm-box" class="pause-confirm-box hidden" role="alertdialog" aria-live="polite">
+          <div class="modal-rule modal-rule-blood" aria-hidden="true"></div>
+          <p id="pause-confirm-msg" class="pause-confirm-msg">RESTART THIS RUN?</p>
+          <div class="pause-confirm-actions">
+            <button id="btn-pause-confirm-yes" class="px-menu-item px-menu-primary" type="button">CONFIRM</button>
+            <button id="btn-pause-confirm-no" class="px-menu-item" type="button">CANCEL</button>
           </div>
         </div>
       </div>
     </section>
 
     <!-- End Screen (Fallen / Party Fallen) -->
-    <section id="end-screen" class="modal-screen hidden">
+    <section id="end-screen" class="modal-screen hidden" data-menu-modal="true">
       <div class="px-panel end-card">
+        <div class="panel-crest" aria-hidden="true"><svg viewBox="0 0 24 12" width="36" height="18" shape-rendering="crispEdges"><rect x="0" y="5" width="7" height="2" fill="#585058"/><rect x="17" y="5" width="7" height="2" fill="#585058"/><rect x="8" y="1" width="8" height="10" fill="#09070b"/><rect x="9" y="2" width="6" height="8" fill="#342e36"/><rect x="10" y="3" width="3" height="6" fill="#f22038"/><rect x="11" y="4" width="3" height="4" fill="#09070b"/><rect x="10" y="3" width="1" height="2" fill="#f8f4f4"/></svg></div>
         <h2 id="end-heading" class="modal-heading">FALLEN</h2>
         <p id="end-detail" class="end-detail">FELL ON WAVE 1 · GATES OF ASH</p>
 
@@ -683,9 +655,9 @@
         </div>
 
         <div class="modal-actions">
-          <button id="btn-retry" class="px-btn px-btn-primary" type="button">PLAY AGAIN</button>
-          <button id="btn-end-leaderboard" class="px-btn px-btn-blood" type="button">HALL OF BLOOD</button>
-          <button id="btn-end-title" class="px-btn px-btn-secondary" type="button">TITLE SCREEN</button>
+          <button id="btn-retry" class="px-menu-item px-menu-primary is-selected" type="button">PLAY AGAIN</button>
+          <button id="btn-end-leaderboard" class="px-menu-item px-menu-blood" type="button">HALL OF BLOOD</button>
+          <button id="btn-end-title" class="px-menu-item" type="button">TITLE SCREEN</button>
         </div>
       </div>
     </section>
@@ -703,6 +675,7 @@
           </svg>
         </button>
 
+        <div class="panel-crest" aria-hidden="true"><svg viewBox="0 0 24 12" width="36" height="18" shape-rendering="crispEdges"><rect x="0" y="5" width="7" height="2" fill="#585058"/><rect x="17" y="5" width="7" height="2" fill="#585058"/><rect x="8" y="1" width="8" height="10" fill="#09070b"/><rect x="9" y="2" width="6" height="8" fill="#342e36"/><rect x="10" y="3" width="3" height="6" fill="#f22038"/><rect x="11" y="4" width="3" height="4" fill="#09070b"/><rect x="10" y="3" width="1" height="2" fill="#f8f4f4"/></svg></div>
         <div class="lb-title-wrap">
           <svg class="lb-title-emblem" viewBox="0 0 16 16" width="20" height="20" shape-rendering="crispEdges" aria-hidden="true">
             <rect x="4" y="1" width="1" height="2" fill="#f4cc7a" />
@@ -738,8 +711,9 @@
     </section>
 
     <!-- Settings Modal -->
-    <section id="settings-screen" class="modal-screen hidden" role="dialog" aria-label="Settings">
+    <section id="settings-screen" class="modal-screen hidden" role="dialog" aria-label="Settings" data-menu-modal="true">
       <div class="px-panel settings-card">
+        <div class="panel-crest" aria-hidden="true"><svg viewBox="0 0 24 12" width="36" height="18" shape-rendering="crispEdges"><rect x="0" y="5" width="7" height="2" fill="#585058"/><rect x="17" y="5" width="7" height="2" fill="#585058"/><rect x="8" y="1" width="8" height="10" fill="#09070b"/><rect x="9" y="2" width="6" height="8" fill="#342e36"/><rect x="10" y="3" width="3" height="6" fill="#f22038"/><rect x="11" y="4" width="3" height="4" fill="#09070b"/><rect x="10" y="3" width="1" height="2" fill="#f8f4f4"/></svg></div>
         <button id="btn-close-settings" class="px-panel-back" type="button" aria-label="Back" title="Back">
           <svg class="panel-back-svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
             <rect x="7" y="3" width="2" height="2" />
@@ -784,15 +758,16 @@
         </div>
 
         <div class="settings-footer">
-          <button id="btn-settings-reset" class="px-btn px-btn-ghost" type="button">RESET</button>
-          <button id="btn-settings-done" class="px-btn px-btn-primary" type="button">DONE</button>
+          <button id="btn-settings-reset" class="px-menu-item px-menu-muted" type="button">RESET</button>
+          <button id="btn-settings-done" class="px-menu-item px-menu-primary is-selected" type="button">DONE</button>
         </div>
       </div>
     </section>
 
     <!-- Mobile Portrait Rotate Prompt -->
-    <section id="rotate-prompt" class="modal-screen rotate-prompt hidden" role="dialog" aria-label="Rotate device to landscape">
+    <section id="rotate-prompt" class="modal-screen rotate-prompt hidden" role="dialog" aria-label="Rotate device to landscape" data-menu-modal="true">
       <div class="px-panel rotate-card">
+        <div class="panel-crest" aria-hidden="true"><svg viewBox="0 0 24 12" width="36" height="18" shape-rendering="crispEdges"><rect x="0" y="5" width="7" height="2" fill="#585058"/><rect x="17" y="5" width="7" height="2" fill="#585058"/><rect x="8" y="1" width="8" height="10" fill="#09070b"/><rect x="9" y="2" width="6" height="8" fill="#342e36"/><rect x="10" y="3" width="3" height="6" fill="#f22038"/><rect x="11" y="4" width="3" height="4" fill="#09070b"/><rect x="10" y="3" width="1" height="2" fill="#f8f4f4"/></svg></div>
         <div class="rotate-icon-wrap" aria-hidden="true">
           <svg class="rotate-phone-svg" viewBox="0 0 24 24" width="44" height="44" shape-rendering="crispEdges" fill="currentColor">
             <rect x="6" y="3" width="12" height="2" />
@@ -808,8 +783,8 @@
         <div class="modal-rule" aria-hidden="true"></div>
         <p class="rotate-desc">PLAY SANCTUM IN LANDSCAPE FOR THE FULL ARENA VIEW.</p>
         <div class="rotate-actions">
-          <button id="btn-rotate-fs" class="px-btn px-btn-primary" type="button">LANDSCAPE FULLSCREEN</button>
-          <button id="btn-rotate-dismiss" class="px-btn px-btn-ghost" type="button">CONTINUE IN PORTRAIT</button>
+          <button id="btn-rotate-fs" class="px-menu-item px-menu-primary is-selected" type="button">LANDSCAPE FULLSCREEN</button>
+          <button id="btn-rotate-dismiss" class="px-menu-item px-menu-muted" type="button">CONTINUE IN PORTRAIT</button>
         </div>
       </div>
     </section>
