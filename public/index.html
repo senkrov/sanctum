@@ -20,12 +20,14 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="preload" href="/assets/pixel.ttf" as="font" type="font/ttf" crossorigin />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="apple-touch-icon" href="/favicon.svg" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <div id="app">
     <canvas id="game-canvas"></canvas>
     <canvas id="postfx-canvas" class="postfx-canvas hidden" aria-hidden="true"></canvas>
+    <canvas id="gate-canvas" class="gate-canvas" aria-hidden="true"></canvas>
 
     <!-- Subtle Vignette & Damage Pulse -->
     <div id="vignette-overlay" class="overlay-fx"></div>
@@ -35,6 +37,16 @@
     <header id="hud" class="hidden">
       <div class="hud-left" id="hud-left">
         <div class="px-bar-row hp-row" id="hp-row">
+          <svg class="hud-bar-icon hud-icon-hp" viewBox="0 0 10 10" width="12" height="12" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="1" y="2" width="3" height="2" fill="#f22038"/>
+            <rect x="6" y="2" width="3" height="2" fill="#f22038"/>
+            <rect x="0" y="3" width="10" height="2" fill="#f22038"/>
+            <rect x="1" y="5" width="8" height="2" fill="#b81226"/>
+            <rect x="2" y="7" width="6" height="1" fill="#b81226"/>
+            <rect x="3" y="8" width="4" height="1" fill="#700a18"/>
+            <rect x="4" y="9" width="2" height="1" fill="#700a18"/>
+            <rect x="2" y="3" width="1" height="1" fill="#ffe6ea"/>
+          </svg>
           <div class="px-bar hp-track" id="hp-track" aria-label="Vitality">
             <div id="hp-trail" class="px-bar-fill hp-trail-fill"></div>
             <div id="hp-fill" class="px-bar-fill hp-main-fill"></div>
@@ -49,12 +61,27 @@
         </div>
 
         <div class="px-bar-row shield-row" id="shield-row">
+          <svg class="hud-bar-icon hud-icon-shield" viewBox="0 0 10 10" width="12" height="12" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="1" y="1" width="8" height="2" fill="#e6fcff"/>
+            <rect x="1" y="3" width="8" height="3" fill="#5ce1ff"/>
+            <rect x="2" y="6" width="6" height="2" fill="#5ce1ff"/>
+            <rect x="3" y="8" width="4" height="1" fill="#2c8ca8"/>
+            <rect x="4" y="9" width="2" height="1" fill="#2c8ca8"/>
+            <rect x="2" y="2" width="2" height="2" fill="#ffffff"/>
+          </svg>
           <div class="px-bar shield-track" id="shield-track" aria-label="Shield Endurance">
             <div id="shield-fill" class="px-bar-fill shield-main-fill"></div>
           </div>
         </div>
 
         <div class="stamina-row">
+          <svg class="hud-bar-icon hud-icon-dash" viewBox="0 0 10 10" width="12" height="12" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="5" y="0" width="3" height="2" fill="#f4cc7a"/>
+            <rect x="3" y="2" width="4" height="2" fill="#f4cc7a"/>
+            <rect x="1" y="4" width="8" height="2" fill="#f4cc7a"/>
+            <rect x="4" y="6" width="4" height="2" fill="#d4822a"/>
+            <rect x="2" y="8" width="3" height="2" fill="#d4822a"/>
+          </svg>
           <div id="dash-pips" class="dash-pips" aria-label="Dash charges">
             <div class="dash-pip"><div class="dash-pip-fill"></div></div>
             <div class="dash-pip"><div class="dash-pip-fill"></div></div>
@@ -356,90 +383,77 @@
       </div>
     </div>
 
-    <!-- Title / Landing Screen (Live Pixel-Art Arena Backdrop) -->
+    <!-- Title / Landing Screen (Live Crimson Gate Pixel Scene) -->
     <section id="title-screen" class="title-screen">
       <div class="title-top-utils">
-        <button id="btn-title-fs" class="px-icon-btn" type="button" aria-label="Toggle fullscreen" aria-pressed="false" title="Fullscreen [F]">
-          <svg id="icon-title-fs-enter" class="hud-btn-svg" viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
-            <rect x="2" y="2" width="4" height="2" />
-            <rect x="2" y="4" width="2" height="2" />
-            <rect x="10" y="2" width="4" height="2" />
-            <rect x="12" y="4" width="2" height="2" />
-            <rect x="2" y="10" width="2" height="2" />
-            <rect x="2" y="12" width="4" height="2" />
-            <rect x="12" y="10" width="2" height="2" />
-            <rect x="10" y="12" width="4" height="2" />
+        <button id="btn-title-settings" class="px-icon-btn" type="button" aria-label="Settings" title="Settings">
+          <svg class="hud-btn-svg" viewBox="0 0 16 16" width="20" height="20" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+            <rect x="7" y="1" width="2" height="3" />
+            <rect x="7" y="12" width="2" height="3" />
+            <rect x="1" y="7" width="3" height="2" />
+            <rect x="12" y="7" width="3" height="2" />
+            <rect x="3" y="3" width="2" height="2" />
+            <rect x="11" y="3" width="2" height="2" />
+            <rect x="3" y="11" width="2" height="2" />
+            <rect x="11" y="11" width="2" height="2" />
+            <rect x="5" y="4" width="6" height="2" />
+            <rect x="5" y="10" width="6" height="2" />
+            <rect x="4" y="5" width="2" height="6" />
+            <rect x="10" y="5" width="2" height="6" />
           </svg>
-          <svg id="icon-title-fs-exit" class="hud-btn-svg hidden" viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
-            <rect x="4" y="2" width="2" height="4" />
-            <rect x="2" y="4" width="2" height="2" />
-            <rect x="10" y="2" width="2" height="4" />
-            <rect x="12" y="4" width="2" height="2" />
-            <rect x="2" y="10" width="4" height="2" />
-            <rect x="4" y="12" width="2" height="2" />
-            <rect x="10" y="10" width="4" height="2" />
-            <rect x="10" y="12" width="2" height="2" />
+        </button>
+
+        <button id="btn-title-fs" class="px-icon-btn" type="button" aria-label="Toggle fullscreen" aria-pressed="false" title="Fullscreen [F]">
+          <svg id="icon-title-fs-enter" class="hud-btn-svg" viewBox="0 0 16 16" width="20" height="20" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+            <rect x="2" y="2" width="4" height="2" /><rect x="2" y="2" width="2" height="4" />
+            <rect x="10" y="2" width="4" height="2" /><rect x="12" y="2" width="2" height="4" />
+            <rect x="2" y="12" width="4" height="2" /><rect x="2" y="10" width="2" height="4" />
+            <rect x="10" y="12" width="4" height="2" /><rect x="12" y="10" width="2" height="4" />
+          </svg>
+          <svg id="icon-title-fs-exit" class="hud-btn-svg hidden" viewBox="0 0 16 16" width="20" height="20" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+            <rect x="2" y="5" width="5" height="2" /><rect x="5" y="2" width="2" height="5" />
+            <rect x="9" y="5" width="5" height="2" /><rect x="9" y="2" width="2" height="5" />
+            <rect x="2" y="9" width="5" height="2" /><rect x="5" y="9" width="2" height="5" />
+            <rect x="9" y="9" width="5" height="2" /><rect x="9" y="9" width="2" height="5" />
           </svg>
         </button>
 
         <button id="btn-title-mute" class="px-icon-btn" type="button" aria-label="Toggle sound" aria-pressed="false" title="Sound [M]">
-          <svg id="icon-title-sound-on" class="hud-btn-svg" viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
-            <rect x="2" y="6" width="3" height="4" />
-            <rect x="5" y="4" width="2" height="8" />
-            <rect x="7" y="2" width="2" height="12" />
-            <rect x="10" y="4" width="1" height="1" />
-            <rect x="11" y="5" width="1" height="6" />
-            <rect x="10" y="11" width="1" height="1" />
-            <rect x="12" y="2" width="1" height="1" />
-            <rect x="13" y="3" width="1" height="10" />
-            <rect x="12" y="13" width="1" height="1" />
+          <svg id="icon-title-sound-on" class="hud-btn-svg" viewBox="0 0 16 16" width="20" height="20" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+            <rect x="2" y="6" width="3" height="4" /><rect x="5" y="4" width="2" height="8" /><rect x="7" y="2" width="2" height="12" />
+            <rect x="11" y="5" width="1" height="6" /><rect x="13" y="3" width="1" height="10" />
           </svg>
-          <svg id="icon-title-sound-off" class="hud-btn-svg hidden" viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
-            <rect x="2" y="6" width="3" height="4" opacity="0.6" />
-            <rect x="5" y="4" width="2" height="8" opacity="0.6" />
-            <rect x="7" y="2" width="2" height="12" opacity="0.6" />
-            <rect x="10" y="5" width="2" height="2" fill="#ff4f6d" />
-            <rect x="14" y="5" width="2" height="2" fill="#ff4f6d" />
-            <rect x="12" y="7" width="2" height="2" fill="#ff4f6d" />
-            <rect x="10" y="9" width="2" height="2" fill="#ff4f6d" />
-            <rect x="14" y="9" width="2" height="2" fill="#ff4f6d" />
+          <svg id="icon-title-sound-off" class="hud-btn-svg hidden" viewBox="0 0 16 16" width="20" height="20" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+            <rect x="2" y="6" width="3" height="4" /><rect x="5" y="4" width="2" height="8" /><rect x="7" y="2" width="2" height="12" />
+            <rect x="11" y="5" width="2" height="2" /><rect x="13" y="7" width="2" height="2" /><rect x="11" y="9" width="2" height="2" />
+            <rect x="13" y="5" width="2" height="2" /><rect x="11" y="7" width="2" height="2" /><rect x="13" y="9" width="2" height="2" />
           </svg>
         </button>
       </div>
 
       <header class="title-header">
         <h1 class="game-title">SANCTUM</h1>
-        <div class="title-rule" aria-hidden="true"></div>
+        <div class="title-rule" aria-hidden="true"><span class="title-rule-gem"></span></div>
+        <p class="title-dare">WHO DARES CROSS THE THRESHOLD?</p>
       </header>
 
       <div class="title-dock">
-        <div class="title-primary-row">
-          <button id="btn-start" class="px-btn px-btn-primary title-play-btn" type="button" disabled>
-            <span id="btn-start-label" class="title-play-label">LOADING...</span>
-            <span id="title-space-key" class="title-play-keycap hidden" aria-hidden="true">
-              <span class="title-play-keycap-face">SPACE</span>
-            </span>
-          </button>
-        </div>
+        <button id="btn-start" class="title-gate-cta" type="button" disabled>
+          <span class="cta-chevron cta-chevron-l" aria-hidden="true">&raquo;</span>
+          <span id="btn-start-label" class="title-play-label">LOADING...</span>
+          <span class="cta-chevron cta-chevron-r" aria-hidden="true">&laquo;</span>
+          <span id="title-space-key" class="title-play-keycap hidden" aria-hidden="true">
+            <span class="title-play-keycap-face">SPACE</span>
+          </span>
+        </button>
 
-        <div class="title-secondary-row">
-          <button id="btn-open-lobby" class="px-btn px-btn-secondary" type="button">CO-OP</button>
-          <button id="btn-open-leaderboard" class="px-btn px-btn-blood" type="button">
-            <svg class="blood-btn-icon" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" aria-hidden="true">
-              <rect x="4" y="1" width="1" height="2" fill="#f4cc7a" />
-              <rect x="7" y="1" width="2" height="2" fill="#f4cc7a" />
-              <rect x="11" y="1" width="1" height="2" fill="#f4cc7a" />
-              <rect x="4" y="3" width="8" height="2" fill="#f4cc7a" />
-              <rect x="7" y="6" width="2" height="1" fill="#ff4f6d" />
-              <rect x="6" y="7" width="4" height="2" fill="#e02443" />
-              <rect x="5" y="9" width="6" height="3" fill="#e02443" />
-              <rect x="6" y="12" width="4" height="2" fill="#b81633" />
-              <rect x="7" y="14" width="2" height="1" fill="#8f1027" />
-              <rect x="6" y="9" width="1" height="2" fill="#ffb8c6" />
-            </svg>
-            <span>HALL OF BLOOD</span>
-          </button>
-        </div>
+        <nav class="title-links" aria-label="Secondary menu">
+          <button id="btn-open-lobby" class="title-link-btn" type="button">CO-OP</button>
+          <span class="title-link-sep" aria-hidden="true"></span>
+          <button id="btn-open-leaderboard" class="title-link-btn title-link-blood" type="button">HALL OF BLOOD</button>
+          <span class="title-link-sep" aria-hidden="true"></span>
+          <button id="btn-open-settings-link" class="title-link-btn" type="button">SETTINGS</button>
+        </nav>
       </div>
     </section>
 
@@ -483,7 +497,7 @@
           </div>
 
           <div id="lobby-join-group" class="lobby-field-group lobby-inline-field lobby-join-group hidden">
-            <label class="lobby-field-label" for="lobby-code-input">CODE</label>
+            <label class="lobby-field-label" for="lobby-code-input">ENTER ROOM CODE</label>
             <div class="lobby-join-row">
               <input
                 id="lobby-code-input"
@@ -609,6 +623,14 @@
               <span>HALL OF BLOOD</span>
             </button>
           </div>
+          <button id="btn-pause-settings" class="px-btn px-btn-secondary" type="button" style="width:100%">SETTINGS</button>
+          <div id="pause-confirm-box" class="pause-confirm-box hidden" role="alertdialog" aria-live="polite">
+            <p id="pause-confirm-msg" class="pause-confirm-msg">RESTART THIS RUN?</p>
+            <div class="pause-confirm-actions">
+              <button id="btn-pause-confirm-no" class="px-btn px-btn-secondary" type="button">CANCEL</button>
+              <button id="btn-pause-confirm-yes" class="px-btn px-btn-primary" type="button">CONFIRM</button>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -663,6 +685,7 @@
         <div class="modal-actions">
           <button id="btn-retry" class="px-btn px-btn-primary" type="button">PLAY AGAIN</button>
           <button id="btn-end-leaderboard" class="px-btn px-btn-blood" type="button">HALL OF BLOOD</button>
+          <button id="btn-end-title" class="px-btn px-btn-secondary" type="button">TITLE SCREEN</button>
         </div>
       </div>
     </section>
@@ -713,6 +736,86 @@
         <div id="lb-list" class="lb-list" role="list"></div>
       </div>
     </section>
+
+    <!-- Settings Modal -->
+    <section id="settings-screen" class="modal-screen hidden" role="dialog" aria-label="Settings">
+      <div class="px-panel settings-card">
+        <button id="btn-close-settings" class="px-panel-back" type="button" aria-label="Back" title="Back">
+          <svg class="panel-back-svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+            <rect x="7" y="3" width="2" height="2" />
+            <rect x="5" y="5" width="2" height="2" />
+            <rect x="3" y="7" width="10" height="2" />
+            <rect x="5" y="9" width="2" height="2" />
+            <rect x="7" y="11" width="2" height="2" />
+          </svg>
+        </button>
+
+        <h2 class="modal-heading">SETTINGS</h2>
+        <div class="modal-rule" aria-hidden="true"></div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">AUDIO</div>
+          <label class="settings-slider-row" for="set-master-vol">
+            <span class="settings-label">MASTER</span>
+            <input id="set-master-vol" class="settings-range" type="range" min="0" max="100" step="5" value="100" />
+            <span id="set-master-val" class="settings-val">100%</span>
+          </label>
+          <label class="settings-slider-row" for="set-sfx-vol">
+            <span class="settings-label">SFX</span>
+            <input id="set-sfx-vol" class="settings-range" type="range" min="0" max="100" step="5" value="100" />
+            <span id="set-sfx-val" class="settings-val">100%</span>
+          </label>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">DISPLAY</div>
+          <div class="settings-row">
+            <span class="settings-label">UI SIZE</span>
+            <div id="set-ui-scale-group" class="settings-seg" role="group" aria-label="UI size">
+              <button type="button" class="settings-seg-btn" data-ui-scale="small">SMALL</button>
+              <button type="button" class="settings-seg-btn active" data-ui-scale="normal">NORMAL</button>
+              <button type="button" class="settings-seg-btn" data-ui-scale="large">LARGE</button>
+            </div>
+          </div>
+          <div class="settings-row">
+            <span class="settings-label">REDUCE MOTION</span>
+            <button id="set-reduce-motion" class="px-btn px-btn-secondary settings-toggle-btn" type="button" aria-pressed="false">OFF</button>
+          </div>
+        </div>
+
+        <div class="settings-footer">
+          <button id="btn-settings-reset" class="px-btn px-btn-ghost" type="button">RESET</button>
+          <button id="btn-settings-done" class="px-btn px-btn-primary" type="button">DONE</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Mobile Portrait Rotate Prompt -->
+    <section id="rotate-prompt" class="modal-screen rotate-prompt hidden" role="dialog" aria-label="Rotate device to landscape">
+      <div class="px-panel rotate-card">
+        <div class="rotate-icon-wrap" aria-hidden="true">
+          <svg class="rotate-phone-svg" viewBox="0 0 24 24" width="44" height="44" shape-rendering="crispEdges" fill="currentColor">
+            <rect x="6" y="3" width="12" height="2" />
+            <rect x="6" y="19" width="12" height="2" />
+            <rect x="6" y="3" width="2" height="18" />
+            <rect x="16" y="3" width="2" height="18" />
+            <rect x="11" y="16" width="2" height="2" fill="#f22038" />
+            <rect x="19" y="8" width="2" height="6" fill="#f4cc7a" />
+            <rect x="21" y="10" width="2" height="2" fill="#f4cc7a" />
+          </svg>
+        </div>
+        <h2 class="modal-heading">ROTATE DEVICE</h2>
+        <div class="modal-rule" aria-hidden="true"></div>
+        <p class="rotate-desc">PLAY SANCTUM IN LANDSCAPE FOR THE FULL ARENA VIEW.</p>
+        <div class="rotate-actions">
+          <button id="btn-rotate-fs" class="px-btn px-btn-primary" type="button">LANDSCAPE FULLSCREEN</button>
+          <button id="btn-rotate-dismiss" class="px-btn px-btn-ghost" type="button">CONTINUE IN PORTRAIT</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Fullscreen Feedback Toast -->
+    <div id="fs-toast" class="fs-toast hidden" role="status" aria-live="polite"></div>
   </div>
 
   <script type="module" src="/game.js"></script>

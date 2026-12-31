@@ -9,6 +9,7 @@
  *  - Timed battlefield sustain drops, Warden Blood Vials, and Crimson Mastery Hearts
  *  - Hybrid controls: Laptop Keyboard-Only, Mouse & Keyboard, Mobile Multi-Touch
  * ============================================================================ */
+import { createTitleGateRenderer } from './title-gate.js';
 import {
   ENEMY_IDS,
   WARDEN_IDS,
@@ -2053,6 +2054,8 @@ import {
       this.ctx = null;
       this.out = null;
       this.muted = false;
+      this.masterVolume = 1.0;
+      this.sfxVolume = 1.0;
       this._noiseCache = new Map();
       this._lastPlayAt = Object.create(null);
     }
@@ -2064,7 +2067,7 @@ import {
         if (AC) {
           this.ctx = new AC();
           const master = this.ctx.createGain();
-          master.gain.value = 0.86;
+          master.gain.value = 0.86 * this.masterVolume * this.sfxVolume;
           if (typeof this.ctx.createDynamicsCompressor === 'function') {
             const comp = this.ctx.createDynamicsCompressor();
             comp.threshold.value = -12;
@@ -2086,6 +2089,45 @@ import {
         this.ctx.resume().catch(() => {});
       }
       return this.ctx;
+    }
+
+    setVolumes(master, sfxVol) {
+      this.masterVolume = clamp(Number(master) || 0, 0, 1);
+      this.sfxVolume = clamp(Number(sfxVol) || 0, 0, 1);
+      if (this.out && this.out.gain) {
+        this.out.gain.value = 0.86 * this.masterVolume * this.sfxVolume;
+      }
+    }
+
+    gateOpen() {
+      const actx = this.ensure();
+      if (!actx || !this.out) return;
+      const now = actx.currentTime;
+      const chime = actx.createOscillator();
+      const chimeGain = actx.createGain();
+      chime.type = 'triangle';
+      chime.frequency.setValueAtTime(520, now);
+      chime.frequency.exponentialRampToValueAtTime(140, now + 0.24);
+      chimeGain.gain.setValueAtTime(0.24, now);
+      chimeGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+      chime.connect(chimeGain).connect(this.out);
+      chime.start(now);
+      chime.stop(now + 0.30);
+
+      const rumble = actx.createOscillator();
+      const rumbleGain = actx.createGain();
+      rumble.type = 'sawtooth';
+      rumble.frequency.setValueAtTime(68, now + 0.16);
+      rumble.frequency.linearRampToValueAtTime(42, now + 1.25);
+      const filt = actx.createBiquadFilter();
+      filt.type = 'lowpass';
+      filt.frequency.setValueAtTime(220, now + 0.16);
+      rumbleGain.gain.setValueAtTime(0.001, now + 0.16);
+      rumbleGain.gain.linearRampToValueAtTime(0.18, now + 0.34);
+      rumbleGain.gain.exponentialRampToValueAtTime(0.001, now + 1.32);
+      rumble.connect(filt).connect(rumbleGain).connect(this.out);
+      rumble.start(now + 0.16);
+      rumble.stop(now + 1.35);
     }
 
     _canPlay(tag, minGapSec) {
@@ -3332,13 +3374,164 @@ import {
     lobbyRosterList: document.getElementById('lobby-roster-list'),
     lobbyRoomHint: document.getElementById('lobby-room-hint'),
     btnLaunchCoop: document.getElementById('btn-launch-coop'),
-    btnLeaveRoom: document.getElementById('btn-leave-room')
+    btnLeaveRoom: document.getElementById('btn-leave-room'),
+    gateCanvas: document.getElementById('gate-canvas'),
+    btnTitleSettings: document.getElementById('btn-title-settings'),
+    btnOpenSettingsLink: document.getElementById('btn-open-settings-link'),
+    btnPauseSettings: document.getElementById('btn-pause-settings'),
+    pauseConfirmBox: document.getElementById('pause-confirm-box'),
+    pauseConfirmMsg: document.getElementById('pause-confirm-msg'),
+    btnPauseConfirmNo: document.getElementById('btn-pause-confirm-no'),
+    btnPauseConfirmYes: document.getElementById('btn-pause-confirm-yes'),
+    btnEndTitle: document.getElementById('btn-end-title'),
+    settingsScreen: document.getElementById('settings-screen'),
+    btnCloseSettings: document.getElementById('btn-close-settings'),
+    btnSettingsDone: document.getElementById('btn-settings-done'),
+    btnSettingsReset: document.getElementById('btn-settings-reset'),
+    setMasterVol: document.getElementById('set-master-vol'),
+    setMasterVal: document.getElementById('set-master-val'),
+    setSfxVol: document.getElementById('set-sfx-vol'),
+    setSfxVal: document.getElementById('set-sfx-val'),
+    setUiScaleBtns: Array.from(document.querySelectorAll('#set-ui-scale-group [data-ui-scale]')),
+    setReduceMotion: document.getElementById('set-reduce-motion'),
+    rotatePrompt: document.getElementById('rotate-prompt'),
+    btnRotateFs: document.getElementById('btn-rotate-fs'),
+    btnRotateDismiss: document.getElementById('btn-rotate-dismiss'),
+    fsToast: document.getElementById('fs-toast')
   };
 
   let lastRenderedHpSegMax = 100;
 
   const atlas = new PixelAtlas();
   const sfx = new SoundEngine();
+  const titleGate = ui.gateCanvas ? createTitleGateRenderer(ui.gateCanvas, atlas) : null;
+
+  // --- User Settings (Audio, Unified UI Scale, Reduce Motion) ---
+  const SETTINGS_STORAGE_KEY = 'sanctum_settings_v1';
+  const DEFAULT_USER_SETTINGS = {
+    masterVol: 100,
+    sfxVol: 100,
+    uiScale: 'normal',
+    reduceMotion: false
+  };
+  let userSettings = { ...DEFAULT_USER_SETTINGS };
+  let settingsReturnScreen = null;
+  let pendingPauseConfirm = null;
+  let rotateDismissed = false;
+  let fsToastTimer = null;
+  let uiScaleRuntimeReady = false;
+
+  function loadUserSettings() {
+    try {
+      const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (typeof parsed.masterVol === 'number') userSettings.masterVol = clamp(Math.round(parsed.masterVol), 0, 100);
+      if (typeof parsed.sfxVol === 'number') userSettings.sfxVol = clamp(Math.round(parsed.sfxVol), 0, 100);
+      if (parsed.uiScale === 'small' || parsed.uiScale === 'normal' || parsed.uiScale === 'large') {
+        userSettings.uiScale = parsed.uiScale;
+      }
+      if (typeof parsed.reduceMotion === 'boolean') userSettings.reduceMotion = parsed.reduceMotion;
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  function saveUserSettings() {
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(userSettings));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  function getUserUiScaleMult() {
+    if (userSettings.uiScale === 'small') return 0.88;
+    if (userSettings.uiScale === 'large') return 1.14;
+    return 1.0;
+  }
+
+  function applyUnifiedUiScale(vw, vh) {
+    const minDim = Math.min(vw, vh);
+    let base = 1.0;
+    if (minDim >= 1000) base = 1.06;
+    else if (minDim >= 700) base = 1.0;
+    else if (minDim >= 520) base = 0.90;
+    else base = 0.82;
+    const finalScale = clamp(base * getUserUiScaleMult(), 0.72, 1.24);
+    document.documentElement.style.setProperty('--ui-scale', finalScale.toFixed(3));
+  }
+
+  function syncSettingsDom() {
+    if (ui.setMasterVol) ui.setMasterVol.value = String(userSettings.masterVol);
+    if (ui.setMasterVal) ui.setMasterVal.textContent = `${userSettings.masterVol}%`;
+    if (ui.setSfxVol) ui.setSfxVol.value = String(userSettings.sfxVol);
+    if (ui.setSfxVal) ui.setSfxVal.textContent = `${userSettings.sfxVol}%`;
+    for (const btn of ui.setUiScaleBtns || []) {
+      const isAct = btn.dataset.uiScale === userSettings.uiScale;
+      btn.classList.toggle('active', isAct);
+      btn.setAttribute('aria-pressed', String(isAct));
+    }
+    if (ui.setReduceMotion) {
+      ui.setReduceMotion.textContent = userSettings.reduceMotion ? 'ON' : 'OFF';
+      ui.setReduceMotion.setAttribute('aria-pressed', String(userSettings.reduceMotion));
+      ui.setReduceMotion.classList.toggle('is-on', userSettings.reduceMotion);
+    }
+  }
+
+  function applyUserSettings() {
+    sfx.setVolumes(userSettings.masterVol / 100, userSettings.sfxVol / 100);
+    document.body.classList.toggle('reduce-motion', Boolean(userSettings.reduceMotion));
+    if (titleGate) titleGate.setReduceMotion(userSettings.reduceMotion);
+    syncSettingsDom();
+    if (uiScaleRuntimeReady) resize();
+  }
+
+  function openSettingsModal(returnScreen) {
+    settingsReturnScreen = returnScreen || null;
+    if (settingsReturnScreen) settingsReturnScreen.classList.add('hidden');
+    syncSettingsDom();
+    ui.settingsScreen?.classList.remove('hidden');
+  }
+
+  function closeSettingsModal() {
+    ui.settingsScreen?.classList.add('hidden');
+    if (settingsReturnScreen) {
+      settingsReturnScreen.classList.remove('hidden');
+      settingsReturnScreen = null;
+    }
+  }
+
+  function showFsToast(msg) {
+    if (!ui.fsToast) return;
+    ui.fsToast.textContent = msg;
+    ui.fsToast.classList.remove('hidden');
+    clearTimeout(fsToastTimer);
+    fsToastTimer = setTimeout(() => {
+      ui.fsToast?.classList.add('hidden');
+    }, 2600);
+  }
+
+  function isTouchEnvironment() {
+    if (window.location.hash.includes('touch')) return true;
+    return Boolean(
+      (typeof prefersTouch !== 'undefined' && prefersTouch) ||
+      (typeof input !== 'undefined' && (input.mode === 'touch' || input.hasTouchInput))
+    );
+  }
+
+  function syncRotatePrompt() {
+    if (!ui.rotatePrompt) return;
+    const vw = window.innerWidth || 1;
+    const vh = window.innerHeight || 1;
+    const isTouch = isTouchEnvironment();
+    document.body.classList.toggle('touch-device', isTouch);
+    const show = Boolean(isTouch && vh > vw * 1.05 && !rotateDismissed);
+    ui.rotatePrompt.classList.toggle('hidden', !show);
+  }
+
+  loadUserSettings();
+  applyUserSettings();
 
   const floorCanvas = document.createElement('canvas');
   floorCanvas.width = ARENA.w;
@@ -6862,12 +7055,27 @@ import {
     resize();
     snapCameraToViewport(true);
 
-    state.mode = 'playing';
+    const fromGate = Boolean(optsObj && optsObj.fromGateTransition && titleGate);
     ui.lobbyScreen?.classList.add('hidden');
     ui.titleScreen.classList.add('hidden');
     ui.pauseScreen.classList.add('hidden');
     ui.endScreen.classList.add('hidden');
     ui.leaderboardScreen.classList.add('hidden');
+    ui.settingsScreen?.classList.add('hidden');
+    hidePauseConfirm();
+
+    if (fromGate) {
+      state.mode = 'entering';
+      ui.hud.classList.add('hidden');
+      ui.gateCanvas?.classList.remove('hidden');
+      syncControlOverlays();
+      titleGate.startTransition();
+      sfx.gateOpen();
+      return;
+    }
+
+    state.mode = 'playing';
+    ui.gateCanvas?.classList.add('hidden');
     ui.hud.classList.remove('hidden');
     syncControlOverlays();
 
@@ -6881,6 +7089,80 @@ import {
     }
     syncControlOverlays();
     updateHud();
+  }
+
+  function beginPlayTransition() {
+    if (!atlas.loaded) return;
+    if (state.mode === 'entering') return;
+    if (!titleGate) {
+      startNewRun(false);
+      return;
+    }
+    startNewRun(false, { fromGateTransition: true });
+  }
+
+  function completePlayTransition() {
+    if (state.mode !== 'entering') return;
+    state.mode = 'playing';
+    titleGate?.resetToTitle();
+    ui.gateCanvas?.classList.add('hidden');
+    ui.hud.classList.remove('hidden');
+    clearAllTransientInputs();
+    input.dashQueued = 0;
+    input.slashPressed = false;
+    input.shieldPressQueued = 0;
+    beginWave(state.waveIndex);
+    if (state.waveIndex === 0) {
+      triggerWave1HudBuild(false);
+      triggerWave1KeycapHint();
+    } else {
+      clearHudIntro();
+      clearKeycapHint();
+    }
+    syncControlOverlays();
+    updateHud();
+  }
+
+  function skipPlayTransition() {
+    if (state.mode !== 'entering') return;
+    if (titleGate && titleGate.getTransitionProgress() < 0.09) return;
+    completePlayTransition();
+  }
+
+  function hidePauseConfirm() {
+    pendingPauseConfirm = null;
+    ui.pauseConfirmBox?.classList.add('hidden');
+  }
+
+  function requestPauseConfirm(action, msg) {
+    pendingPauseConfirm = action;
+    if (ui.pauseConfirmMsg) ui.pauseConfirmMsg.textContent = msg;
+    ui.pauseConfirmBox?.classList.remove('hidden');
+  }
+
+  function returnToTitleScreen() {
+    if (net.active || net.connecting) {
+      net.leaveRoom();
+      clearRoomQueryFromUrl();
+    }
+    hidePauseConfirm();
+    state.mode = 'title';
+    state.coopMenuOpen = false;
+    clearHudIntro();
+    clearKeycapHint();
+    resetArenaBackdropForTitle(false);
+    clearAllTransientInputs();
+    syncControlOverlays();
+    syncTitlePb();
+    titleGate?.resetToTitle();
+    ui.gateCanvas?.classList.remove('hidden');
+    ui.pauseScreen.classList.add('hidden');
+    ui.endScreen.classList.add('hidden');
+    ui.settingsScreen?.classList.add('hidden');
+    ui.hud.classList.add('hidden');
+    ui.bossHud.classList.add('hidden');
+    ui.waveBanner.classList.add('hidden');
+    ui.titleScreen.classList.remove('hidden');
   }
 
   function applyDebugSandboxFromUrl(
@@ -7294,6 +7576,7 @@ import {
 
   function subtleFlash(color, opacity = 0.22) {
     if (!ui.flash) return;
+    if (userSettings.reduceMotion) return;
     ui.flash.style.background = color;
     ui.flash.style.opacity = String(opacity);
     setTimeout(() => {
@@ -12780,6 +13063,10 @@ import {
 
     document.body.classList.toggle('compact-vh', vp.height <= 480);
     document.body.classList.toggle('landscape-gutters', sideGutter >= 96);
+    uiScaleRuntimeReady = true;
+    applyUnifiedUiScale(vp.width, vp.height);
+    titleGate?.resize(vp.width, vp.height);
+    syncRotatePrompt();
 
     syncKeyboardOpenState();
     snapCameraToViewport(false);
@@ -12857,6 +13144,14 @@ import {
 
     const lobbyHidden = !ui.lobbyScreen || ui.lobbyScreen.classList.contains('hidden');
 
+    if (state.mode === 'entering') {
+      if (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape') {
+        e.preventDefault();
+        skipPlayTransition();
+      }
+      return;
+    }
+
     if (e.code === 'Enter') {
       if (
         state.mode === 'title' &&
@@ -12882,13 +13177,15 @@ import {
     if (isDashKey) {
       e.preventDefault();
       ui.titleSpaceKey?.classList.add('pressed');
+      const settingsHidden = !ui.settingsScreen || ui.settingsScreen.classList.contains('hidden');
       if (
         state.mode === 'title' &&
         atlas.loaded &&
         lobbyHidden &&
+        settingsHidden &&
         ui.leaderboardScreen.classList.contains('hidden')
       ) {
-        if (!e.repeat) startNewRun(false);
+        if (!e.repeat) beginPlayTransition();
       } else if (
         state.mode === 'gameover' &&
         !e.repeat &&
@@ -13365,6 +13662,8 @@ import {
             reqPromise = reqFn.call(docEl);
           }
           await reqPromise;
+        } else {
+          showFsToast('FULLSCREEN NOT SUPPORTED ON THIS BROWSER');
         }
         try {
           if (screen.orientation && typeof screen.orientation.lock === 'function') {
@@ -13403,7 +13702,62 @@ import {
   }
 
   ui.btnStart.addEventListener('click', () => {
-    if (atlas.loaded) startNewRun(false);
+    if (atlas.loaded) beginPlayTransition();
+  });
+  ui.btnStart.addEventListener('mouseenter', () => titleGate?.setHover(true));
+  ui.btnStart.addEventListener('mouseleave', () => titleGate?.setHover(false));
+  ui.btnStart.addEventListener('focus', () => titleGate?.setHover(true));
+  ui.btnStart.addEventListener('blur', () => titleGate?.setHover(false));
+  ui.gateCanvas?.addEventListener('pointerdown', () => {
+    if (state.mode === 'entering') skipPlayTransition();
+  });
+
+  // Settings modal handlers
+  ui.btnTitleSettings?.addEventListener('click', () => openSettingsModal(ui.titleScreen));
+  ui.btnOpenSettingsLink?.addEventListener('click', () => openSettingsModal(ui.titleScreen));
+  ui.btnPauseSettings?.addEventListener('click', () => {
+    hidePauseConfirm();
+    openSettingsModal(ui.pauseScreen);
+  });
+  ui.btnCloseSettings?.addEventListener('click', closeSettingsModal);
+  ui.btnSettingsDone?.addEventListener('click', closeSettingsModal);
+  ui.btnSettingsReset?.addEventListener('click', () => {
+    userSettings = { ...DEFAULT_USER_SETTINGS };
+    saveUserSettings();
+    applyUserSettings();
+  });
+  ui.setMasterVol?.addEventListener('input', (e) => {
+    userSettings.masterVol = clamp(Number(e.target.value) || 0, 0, 100);
+    saveUserSettings();
+    applyUserSettings();
+  });
+  ui.setSfxVol?.addEventListener('input', (e) => {
+    userSettings.sfxVol = clamp(Number(e.target.value) || 0, 0, 100);
+    saveUserSettings();
+    applyUserSettings();
+  });
+  for (const btn of ui.setUiScaleBtns || []) {
+    btn.addEventListener('click', () => {
+      userSettings.uiScale = btn.dataset.uiScale || 'normal';
+      saveUserSettings();
+      applyUserSettings();
+    });
+  }
+  ui.setReduceMotion?.addEventListener('click', () => {
+    userSettings.reduceMotion = !userSettings.reduceMotion;
+    saveUserSettings();
+    applyUserSettings();
+  });
+
+  // Rotate prompt handlers
+  ui.btnRotateDismiss?.addEventListener('click', () => {
+    rotateDismissed = true;
+    syncRotatePrompt();
+  });
+  ui.btnRotateFs?.addEventListener('click', async () => {
+    rotateDismissed = true;
+    syncRotatePrompt();
+    await toggleFullscreen();
   });
   ui.btnOpenLobby?.addEventListener('click', () => openLobbyModal());
   ui.btnCloseLobby?.addEventListener('click', () => closeLobbyModal());
@@ -13546,32 +13900,27 @@ import {
   });
   ui.btnRestartPause.addEventListener('click', () => {
     if (net.active) {
-      if (net.isHost) net.returnToLobby();
+      if (net.isHost) requestPauseConfirm('coop-lobby', 'RETURN PARTY TO LOBBY?');
     } else {
-      startNewRun(false);
+      requestPauseConfirm('restart', 'RESTART THIS RUN?');
     }
   });
   if (ui.btnPauseTitle) {
     ui.btnPauseTitle.addEventListener('click', () => {
-      if (net.active || net.connecting) {
-        net.leaveRoom();
-        clearRoomQueryFromUrl();
-      }
-      state.mode = 'title';
-      state.coopMenuOpen = false;
-      clearHudIntro();
-      clearKeycapHint();
-      resetArenaBackdropForTitle(false);
-      clearAllTransientInputs();
-      syncControlOverlays();
-      syncTitlePb();
-      ui.pauseScreen.classList.add('hidden');
-      ui.hud.classList.add('hidden');
-      ui.bossHud.classList.add('hidden');
-      ui.waveBanner.classList.add('hidden');
-      ui.titleScreen.classList.remove('hidden');
+      requestPauseConfirm('title', 'ABANDON RUN & RETURN TO TITLE?');
     });
   }
+  ui.btnPauseConfirmNo?.addEventListener('click', hidePauseConfirm);
+  ui.btnPauseConfirmYes?.addEventListener('click', () => {
+    const act = pendingPauseConfirm;
+    hidePauseConfirm();
+    if (act === 'restart') startNewRun(false);
+    else if (act === 'coop-lobby') { if (net.isHost) net.returnToLobby(); }
+    else if (act === 'title') returnToTitleScreen();
+  });
+  ui.btnEndTitle?.addEventListener('click', () => {
+    returnToTitleScreen();
+  });
   ui.btnRetry.addEventListener('click', () => {
     if (net.active) {
       net.returnToLobby();
@@ -13687,6 +14036,10 @@ import {
     worldToScreen,
     getArenaScreenBounds,
     toggleFullscreen,
+    beginPlayTransition,
+    skipPlayTransition,
+    returnToTitleScreen,
+    openSettingsModal,
     touchLayout,
     layoutTouchControls,
     placeJoyAnchor,
@@ -13733,9 +14086,9 @@ import {
     .then(() => {
       ui.btnStart.disabled = false;
       if (ui.btnStartLabel) {
-        ui.btnStartLabel.textContent = 'PLAY';
+        ui.btnStartLabel.textContent = 'ENTER THE SANCTUM';
       } else {
-        ui.btnStart.textContent = 'PLAY';
+        ui.btnStart.textContent = 'ENTER THE SANCTUM';
       }
       ui.titleSpaceKey?.classList.remove('hidden');
       if (applyDebugSandboxFromUrl(window.location.search, window.location.hash)) {
@@ -13780,6 +14133,16 @@ import {
 
     updateSimulation(dt);
     renderArena();
+    if (titleGate) {
+      if (state.mode === 'title' || state.mode === 'entering') {
+        ui.gateCanvas?.classList.remove('hidden');
+        const done = titleGate.update(dt);
+        titleGate.render(state.time);
+        if (done) completePlayTransition();
+      } else {
+        ui.gateCanvas?.classList.add('hidden');
+      }
+    }
     renderLobbyAvatars(ts);
     requestAnimationFrame(frame);
   }
