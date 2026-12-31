@@ -570,57 +570,45 @@
       <div class="px-panel pause-card">
         <h2 class="modal-heading">PAUSED</h2>
 
-        <div id="pause-controls-card" class="pause-controls-card" aria-label="Controls reference">
-          <div class="pause-controls-title">CONTROLS</div>
-          <div class="pause-controls-grid">
-            <div class="pause-ctrl-keys">
-              <kbd class="mini-kbd">W</kbd><kbd class="mini-kbd">A</kbd><kbd class="mini-kbd">S</kbd><kbd class="mini-kbd">D</kbd>
-            </div>
-            <div class="pause-ctrl-desc">
-              <span class="pause-ctrl-action">Move</span>
-            </div>
-
-            <div class="pause-ctrl-keys">
-              <kbd class="mini-kbd mini-kbd-crimson">J</kbd>
-            </div>
-            <div class="pause-ctrl-desc">
-              <span class="pause-ctrl-action">Close Combo · Hold: Dash-Slash</span>
-              <span class="pause-ctrl-note">Tap: fast short-range flurry · Hold longer to extend piercing dash range</span>
-            </div>
-
-            <div class="pause-ctrl-keys">
-              <kbd class="mini-kbd mini-kbd-cyan">K</kbd>
-            </div>
-            <div class="pause-ctrl-desc">
-              <span class="pause-ctrl-action">Shield Bubble &amp; Parry</span>
-              <span class="pause-ctrl-note">Tap on impact for Parry Wave · 0-frame attack cancel</span>
-            </div>
-
-            <div class="pause-ctrl-keys">
-              <kbd class="mini-kbd mini-kbd-gold mini-kbd-wide">SPACE</kbd>
-            </div>
-            <div class="pause-ctrl-desc">
-              <span class="pause-ctrl-action">Burst Dash + Dash-Strike</span>
-              <span class="pause-ctrl-note">SPACE + J piercing lunge · 0-frame cancel</span>
-            </div>
-
-            <div class="pause-ctrl-keys">
-              <kbd class="mini-kbd mini-kbd-muted">F</kbd>
-              <kbd class="mini-kbd mini-kbd-muted">ESC</kbd>
-            </div>
-            <div class="pause-ctrl-desc">
-              <span class="pause-ctrl-action">Fullscreen · Pause</span>
-            </div>
-          </div>
-        </div>
-
         <div class="pause-actions-stack">
-          <button id="btn-resume" class="px-btn px-btn-primary pause-btn-full" type="button">RESUME</button>
-          <div class="pause-actions-row">
-            <button id="btn-restart-pause" class="px-btn px-btn-secondary" type="button">RESTART</button>
-            <button id="btn-pause-leaderboard" class="px-btn px-btn-blood" type="button">HALL OF BLOOD</button>
+          <div class="pause-primary-row">
+            <button id="btn-resume" class="px-btn px-btn-primary pause-resume-btn" type="button">RESUME</button>
+            <button id="btn-restart-pause" class="px-btn px-btn-secondary pause-restart-btn" type="button" aria-label="Restart" title="Restart">
+              <svg class="pause-restart-svg" viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+                <rect x="5" y="2" width="5" height="2" />
+                <rect x="3" y="4" width="2" height="2" />
+                <rect x="2" y="6" width="2" height="4" />
+                <rect x="3" y="10" width="2" height="2" />
+                <rect x="5" y="12" width="6" height="2" />
+                <rect x="11" y="10" width="2" height="2" />
+                <rect x="12" y="9" width="2" height="1" />
+                <rect x="10" y="3" width="2" height="1" />
+                <rect x="13" y="2" width="1" height="5" />
+                <rect x="12" y="3" width="1" height="4" />
+                <rect x="11" y="4" width="1" height="3" />
+                <rect x="10" y="5" width="1" height="2" />
+                <rect x="9" y="6" width="5" height="1" />
+              </svg>
+            </button>
           </div>
-          <button id="btn-pause-title" class="px-btn px-btn-ghost pause-btn-full" type="button">TITLE SCREEN</button>
+          <div class="pause-secondary-row">
+            <button id="btn-pause-title" class="px-btn px-btn-secondary" type="button">HOME SCREEN</button>
+            <button id="btn-pause-leaderboard" class="px-btn px-btn-blood" type="button">
+              <svg class="blood-btn-icon" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" aria-hidden="true">
+                <rect x="4" y="1" width="1" height="2" fill="#f4cc7a" />
+                <rect x="7" y="1" width="2" height="2" fill="#f4cc7a" />
+                <rect x="11" y="1" width="1" height="2" fill="#f4cc7a" />
+                <rect x="4" y="3" width="8" height="2" fill="#f4cc7a" />
+                <rect x="7" y="6" width="2" height="1" fill="#ff4f6d" />
+                <rect x="6" y="7" width="4" height="2" fill="#e02443" />
+                <rect x="5" y="9" width="6" height="3" fill="#e02443" />
+                <rect x="6" y="12" width="4" height="2" fill="#b81633" />
+                <rect x="7" y="14" width="2" height="1" fill="#8f1027" />
+                <rect x="6" y="9" width="1" height="2" fill="#ffb8c6" />
+              </svg>
+              <span>HALL OF BLOOD</span>
+            </button>
+          </div>
         </div>
       </div>
     </section>

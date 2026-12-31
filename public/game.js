@@ -3253,7 +3253,6 @@ import {
       KeyK: document.querySelector('#keycap-overlay .keycap[data-key="KeyK"]'),
       Space: document.querySelector('#keycap-overlay .keycap[data-key="Space"]')
     },
-    pauseControlsCard: document.getElementById('pause-controls-card'),
     btnFullscreen: document.getElementById('btn-fullscreen'),
     iconFsEnter: document.getElementById('icon-fs-enter'),
     iconFsExit: document.getElementById('icon-fs-exit'),
@@ -12930,14 +12929,20 @@ import {
           resetTouchInputs();
           syncControlOverlays();
           ui.btnRestartPause?.classList.toggle('hidden', !net.isHost);
-          if (ui.btnRestartPause) ui.btnRestartPause.textContent = 'RETURN TO LOBBY';
+          if (ui.btnRestartPause) {
+            ui.btnRestartPause.title = 'Return to Lobby';
+            ui.btnRestartPause.setAttribute('aria-label', 'Return to Lobby');
+          }
           ui.pauseScreen.classList.toggle('hidden', !state.coopMenuOpen);
         } else {
           state.mode = 'paused';
           resetTouchInputs();
           syncControlOverlays();
           ui.btnRestartPause?.classList.remove('hidden');
-          if (ui.btnRestartPause) ui.btnRestartPause.textContent = 'RESTART';
+          if (ui.btnRestartPause) {
+            ui.btnRestartPause.title = 'Restart';
+            ui.btnRestartPause.setAttribute('aria-label', 'Restart');
+          }
           ui.pauseScreen.classList.remove('hidden');
         }
       } else if (ui.leaderboardScreen.classList.contains('hidden') && state.mode === 'paused') {
@@ -13600,14 +13605,20 @@ import {
         resetTouchInputs();
         syncControlOverlays();
         ui.btnRestartPause?.classList.toggle('hidden', !net.isHost);
-        if (ui.btnRestartPause) ui.btnRestartPause.textContent = 'RETURN TO LOBBY';
+        if (ui.btnRestartPause) {
+          ui.btnRestartPause.title = 'Return to Lobby';
+          ui.btnRestartPause.setAttribute('aria-label', 'Return to Lobby');
+        }
         ui.pauseScreen.classList.toggle('hidden', !state.coopMenuOpen);
       } else {
         state.mode = 'paused';
         resetTouchInputs();
         syncControlOverlays();
         ui.btnRestartPause?.classList.remove('hidden');
-        if (ui.btnRestartPause) ui.btnRestartPause.textContent = 'RESTART';
+        if (ui.btnRestartPause) {
+          ui.btnRestartPause.title = 'Restart';
+          ui.btnRestartPause.setAttribute('aria-label', 'Restart');
+        }
         ui.pauseScreen.classList.remove('hidden');
       }
     }
