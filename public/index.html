@@ -37,16 +37,6 @@
     <header id="hud" class="hidden">
       <div class="hud-left" id="hud-left">
         <div class="px-bar-row hp-row" id="hp-row">
-          <svg class="hud-bar-icon hud-icon-hp" viewBox="0 0 10 10" width="12" height="12" shape-rendering="crispEdges" aria-hidden="true">
-            <rect x="1" y="2" width="3" height="2" fill="#f22038"/>
-            <rect x="6" y="2" width="3" height="2" fill="#f22038"/>
-            <rect x="0" y="3" width="10" height="2" fill="#f22038"/>
-            <rect x="1" y="5" width="8" height="2" fill="#b81226"/>
-            <rect x="2" y="7" width="6" height="1" fill="#b81226"/>
-            <rect x="3" y="8" width="4" height="1" fill="#700a18"/>
-            <rect x="4" y="9" width="2" height="1" fill="#700a18"/>
-            <rect x="2" y="3" width="1" height="1" fill="#ffe6ea"/>
-          </svg>
           <div class="px-bar hp-track" id="hp-track" aria-label="Vitality">
             <div id="hp-trail" class="px-bar-fill hp-trail-fill"></div>
             <div id="hp-fill" class="px-bar-fill hp-main-fill"></div>
@@ -61,27 +51,12 @@
         </div>
 
         <div class="px-bar-row shield-row" id="shield-row">
-          <svg class="hud-bar-icon hud-icon-shield" viewBox="0 0 10 10" width="12" height="12" shape-rendering="crispEdges" aria-hidden="true">
-            <rect x="1" y="1" width="8" height="2" fill="#e6fcff"/>
-            <rect x="1" y="3" width="8" height="3" fill="#5ce1ff"/>
-            <rect x="2" y="6" width="6" height="2" fill="#5ce1ff"/>
-            <rect x="3" y="8" width="4" height="1" fill="#2c8ca8"/>
-            <rect x="4" y="9" width="2" height="1" fill="#2c8ca8"/>
-            <rect x="2" y="2" width="2" height="2" fill="#ffffff"/>
-          </svg>
           <div class="px-bar shield-track" id="shield-track" aria-label="Shield Endurance">
             <div id="shield-fill" class="px-bar-fill shield-main-fill"></div>
           </div>
         </div>
 
         <div class="stamina-row">
-          <svg class="hud-bar-icon hud-icon-dash" viewBox="0 0 10 10" width="12" height="12" shape-rendering="crispEdges" aria-hidden="true">
-            <rect x="5" y="0" width="3" height="2" fill="#f4cc7a"/>
-            <rect x="3" y="2" width="4" height="2" fill="#f4cc7a"/>
-            <rect x="1" y="4" width="8" height="2" fill="#f4cc7a"/>
-            <rect x="4" y="6" width="4" height="2" fill="#d4822a"/>
-            <rect x="2" y="8" width="3" height="2" fill="#d4822a"/>
-          </svg>
           <div id="dash-pips" class="dash-pips" aria-label="Dash charges">
             <div class="dash-pip"><div class="dash-pip-fill"></div></div>
             <div class="dash-pip"><div class="dash-pip-fill"></div></div>
@@ -379,6 +354,13 @@
             <div class="keycap keycap-space keycap-dash" data-key="Space"><span class="keycap-face">SPACE</span></div>
             <span class="keycap-action-label keycap-lbl-gold">DASH</span>
           </div>
+        </div>
+      </div>
+
+      <div class="keycap-cluster keycap-cluster-fullscreen desktop-keyboard-hint">
+        <div class="keycap-slot keycap-enter-wrap" style="--kc-delay: 320ms">
+          <div class="keycap" data-key="KeyF"><span class="keycap-face">F</span></div>
+          <span class="keycap-action-label">FULLSCREEN</span>
         </div>
       </div>
     </div>
@@ -729,36 +711,26 @@
 
         <div class="settings-section">
           <div class="settings-section-title">AUDIO</div>
-          <label class="settings-slider-row" for="set-master-vol">
-            <span class="settings-label">MASTER</span>
-            <input id="set-master-vol" class="settings-range" type="range" min="0" max="100" step="5" value="100" />
-            <span id="set-master-val" class="settings-val">100%</span>
-          </label>
           <label class="settings-slider-row" for="set-sfx-vol">
-            <span class="settings-label">SFX</span>
+            <span class="settings-label">SOUND</span>
             <input id="set-sfx-vol" class="settings-range" type="range" min="0" max="100" step="5" value="100" />
             <span id="set-sfx-val" class="settings-val">100%</span>
           </label>
         </div>
 
         <div class="settings-section">
-          <div class="settings-section-title">DISPLAY</div>
-          <div class="settings-row">
-            <span class="settings-label">UI SIZE</span>
-            <div id="set-ui-scale-group" class="settings-seg" role="group" aria-label="UI size">
-              <button type="button" class="settings-seg-btn" data-ui-scale="small">SMALL</button>
-              <button type="button" class="settings-seg-btn active" data-ui-scale="normal">NORMAL</button>
-              <button type="button" class="settings-seg-btn" data-ui-scale="large">LARGE</button>
-            </div>
-          </div>
+          <div class="settings-section-title">GENERAL</div>
           <div class="settings-row">
             <span class="settings-label">REDUCE MOTION</span>
             <button id="set-reduce-motion" class="px-btn px-btn-secondary settings-toggle-btn" type="button" aria-pressed="false">OFF</button>
           </div>
+          <div class="settings-row desktop-keyboard-hint">
+            <span class="settings-label">FULLSCREEN</span>
+            <span class="fullscreen-key-hint"><kbd>F</kbd></span>
+          </div>
         </div>
 
         <div class="settings-footer">
-          <button id="btn-settings-reset" class="px-menu-item px-menu-muted" type="button">RESET</button>
           <button id="btn-settings-done" class="px-menu-item px-menu-primary is-selected" type="button">DONE</button>
         </div>
       </div>

@@ -3293,7 +3293,8 @@ import {
       KeyD: document.querySelector('#keycap-overlay .keycap[data-key="KeyD"]'),
       KeyJ: document.querySelector('#keycap-overlay .keycap[data-key="KeyJ"]'),
       KeyK: document.querySelector('#keycap-overlay .keycap[data-key="KeyK"]'),
-      Space: document.querySelector('#keycap-overlay .keycap[data-key="Space"]')
+      Space: document.querySelector('#keycap-overlay .keycap[data-key="Space"]'),
+      KeyF: document.querySelector('#keycap-overlay .keycap[data-key="KeyF"]')
     },
     btnFullscreen: document.getElementById('btn-fullscreen'),
     iconFsEnter: document.getElementById('icon-fs-enter'),
@@ -3387,12 +3388,8 @@ import {
     settingsScreen: document.getElementById('settings-screen'),
     btnCloseSettings: document.getElementById('btn-close-settings'),
     btnSettingsDone: document.getElementById('btn-settings-done'),
-    btnSettingsReset: document.getElementById('btn-settings-reset'),
-    setMasterVol: document.getElementById('set-master-vol'),
-    setMasterVal: document.getElementById('set-master-val'),
     setSfxVol: document.getElementById('set-sfx-vol'),
     setSfxVal: document.getElementById('set-sfx-val'),
-    setUiScaleBtns: Array.from(document.querySelectorAll('#set-ui-scale-group [data-ui-scale]')),
     setReduceMotion: document.getElementById('set-reduce-motion'),
     rotatePrompt: document.getElementById('rotate-prompt'),
     btnRotateFs: document.getElementById('btn-rotate-fs'),
@@ -3406,14 +3403,19 @@ import {
   const sfx = new SoundEngine();
   const titleGate = ui.gateCanvas ? createTitleGateRenderer(ui.gateCanvas, atlas) : null;
 
-  // --- User Settings (Audio, Unified UI Scale, Reduce Motion) ---
+  // --- User Settings (Audio, Reduce Motion) ---
   const SETTINGS_STORAGE_KEY = 'sanctum_settings_v1';
   const DEFAULT_USER_SETTINGS = {
-    masterVol: 100,
+    version: 2,
     sfxVol: 100,
-    uiScale: 'normal',
     reduceMotion: false
   };
+  function normalizeVolume(value, fallback = 100) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+    const bounded = clamp(value, 0, 100);
+    const stepped = clamp(Math.round(bounded / 5) * 5, 0, 100);
+    return bounded > 0 && stepped === 0 ? 5 : stepped;
+  }
   let userSettings = { ...DEFAULT_USER_SETTINGS };
   let settingsReturnScreen = null;
   let pendingPauseConfirm = null;
@@ -3426,12 +3428,21 @@ import {
       const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw);
-      if (typeof parsed.masterVol === 'number') userSettings.masterVol = clamp(Math.round(parsed.masterVol), 0, 100);
-      if (typeof parsed.sfxVol === 'number') userSettings.sfxVol = clamp(Math.round(parsed.sfxVol), 0, 100);
-      if (parsed.uiScale === 'small' || parsed.uiScale === 'normal' || parsed.uiScale === 'large') {
-        userSettings.uiScale = parsed.uiScale;
+      if (!parsed || typeof parsed !== 'object') return;
+      if (parsed.version === 2) {
+        userSettings.sfxVol = normalizeVolume(parsed.sfxVol);
+      } else {
+        // Fold the former master and SFX volumes into the single sound volume.
+        const oldValue = (v) =>
+          typeof v === 'number' && Number.isFinite(v) ? clamp(v, 0, 100) : 100;
+        userSettings.sfxVol = normalizeVolume(
+          (oldValue(parsed.masterVol) * oldValue(parsed.sfxVol)) / 100
+        );
       }
       if (typeof parsed.reduceMotion === 'boolean') userSettings.reduceMotion = parsed.reduceMotion;
+      if (parsed.version !== 2 || 'uiScale' in parsed || 'masterVol' in parsed) {
+        saveUserSettings();
+      }
     } catch {
       // Ignore storage errors
     }
@@ -3445,12 +3456,6 @@ import {
     }
   }
 
-  function getUserUiScaleMult() {
-    if (userSettings.uiScale === 'small') return 0.88;
-    if (userSettings.uiScale === 'large') return 1.14;
-    return 1.0;
-  }
-
   function applyUnifiedUiScale(vw, vh) {
     const minDim = Math.min(vw, vh);
     let base = 1.0;
@@ -3458,20 +3463,13 @@ import {
     else if (minDim >= 680) base = 1.12;
     else if (minDim >= 520) base = 0.94;
     else base = 0.80;
-    const finalScale = clamp(base * getUserUiScaleMult(), 0.68, 1.65);
+    const finalScale = base;
     document.documentElement.style.setProperty('--ui-scale', finalScale.toFixed(3));
   }
 
   function syncSettingsDom() {
-    if (ui.setMasterVol) ui.setMasterVol.value = String(userSettings.masterVol);
-    if (ui.setMasterVal) ui.setMasterVal.textContent = `${userSettings.masterVol}%`;
     if (ui.setSfxVol) ui.setSfxVol.value = String(userSettings.sfxVol);
     if (ui.setSfxVal) ui.setSfxVal.textContent = `${userSettings.sfxVol}%`;
-    for (const btn of ui.setUiScaleBtns || []) {
-      const isAct = btn.dataset.uiScale === userSettings.uiScale;
-      btn.classList.toggle('active', isAct);
-      btn.setAttribute('aria-pressed', String(isAct));
-    }
     if (ui.setReduceMotion) {
       ui.setReduceMotion.textContent = userSettings.reduceMotion ? 'ON' : 'OFF';
       ui.setReduceMotion.setAttribute('aria-pressed', String(userSettings.reduceMotion));
@@ -3480,7 +3478,7 @@ import {
   }
 
   function applyUserSettings() {
-    sfx.setVolumes(userSettings.masterVol / 100, userSettings.sfxVol / 100);
+    sfx.setVolumes(1, userSettings.sfxVol / 100);
     document.body.classList.toggle('reduce-motion', Boolean(userSettings.reduceMotion));
     if (titleGate) titleGate.setReduceMotion(userSettings.reduceMotion);
     syncSettingsDom();
@@ -7121,6 +7119,10 @@ import {
     }
     syncControlOverlays();
     updateHud();
+    if (pauseAfterTransition) {
+      pauseAfterTransition = false;
+      pauseForFullscreenExit();
+    }
   }
 
   function skipPlayTransition() {
@@ -10783,13 +10785,11 @@ import {
         return `<div class="lb-row ${rowRankClass} ${highlight}" role="listitem">
           <span class="lb-rank ${rankClass}">${rank}</span>
           <div class="lb-player-cell">
-            ${partyBadge}
             <span class="lb-name ${rankClass}" title="${displayNames}">${displayNames}</span>
+            ${partyBadge}
           </div>
           <div class="lb-wave-cell">
-            <span class="lb-wave-pill ${rank === 1 ? 'lb-wave-top' : ''}">
-              <span class="lb-wave-prefix">W</span><span class="lb-wave-num">${wavesCleared}</span>
-            </span>
+            <span class="lb-wave-num ${rankClass}">${wavesCleared}</span>
           </div>
           <span class="lb-time-cell">${timeStr}</span>
           <span class="lb-kills-cell">${kills}</span>
@@ -13158,6 +13158,41 @@ import {
   }
 
   window.addEventListener('keydown', (e) => {
+    if (e.code === 'KeyF' || (!e.code && (e.key === 'f' || e.key === 'F'))) {
+      const editable = (el) =>
+        Boolean(
+          el &&
+            (el.isContentEditable ||
+              el.tagName === 'INPUT' ||
+              el.tagName === 'TEXTAREA' ||
+              el.tagName === 'SELECT')
+        );
+      if (editable(e.target) || editable(document.activeElement)) return;
+      if (!e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        input.keys.KeyF = true;
+        syncKeycapPressedVisuals();
+        toggleFullscreen();
+      }
+      return;
+    }
+
+    if (e.code === 'Escape') {
+      // A held key acts once. Keyboard Lock still lets the browser exit after ~2 s.
+      if (e.repeat) {
+        e.preventDefault();
+        return;
+      }
+      // The browser already consumed this press to leave fullscreen and pause.
+      if (escapeConsumedByFullscreenExit) {
+        escapeConsumedByFullscreenExit = false;
+        if (performance.now() - lastFullscreenExitAt < 500) {
+          e.preventDefault();
+          return;
+        }
+      }
+    }
+
     if (isTextInputFocused()) {
       if (e.code === 'Escape') document.activeElement.blur();
       return;
@@ -13183,12 +13218,6 @@ import {
       if (isSlashKey || isShieldKey || isDashKey) state.keycapHint.usedCombat = true;
     }
     syncKeycapPressedVisuals();
-
-    if (e.code === 'KeyF' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      e.preventDefault();
-      toggleFullscreen();
-      return;
-    }
 
     const lobbyHidden = !ui.lobbyScreen || ui.lobbyScreen.classList.contains('hidden');
 
@@ -13709,10 +13738,73 @@ import {
     }
   }
 
+  let keyboardLockRequested = false;
+  let manualFullscreenExit = false;
+  let lastFullscreenExitAt = -Infinity;
+  let escapeConsumedByFullscreenExit = false;
+  let wasFullscreenActive = false;
+  let pauseAfterTransition = false;
+
+  function syncFullscreenKeyboardLock() {
+    const keyboard = navigator.keyboard;
+    if (!keyboard) return;
+    try {
+      if (isFullscreenActive()) {
+        if (!keyboardLockRequested && typeof keyboard.lock === 'function') {
+          keyboardLockRequested = true;
+          Promise.resolve(keyboard.lock(['Escape'])).then(
+            () => {
+              if (!isFullscreenActive() && typeof keyboard.unlock === 'function') {
+                keyboardLockRequested = false;
+                keyboard.unlock();
+              }
+            },
+            () => {
+              // Lock can be denied; the fullscreenchange fallback still pauses the game.
+            }
+          );
+        }
+      } else if (keyboardLockRequested) {
+        keyboardLockRequested = false;
+        if (typeof keyboard.unlock === 'function') keyboard.unlock();
+      }
+    } catch {
+      // Keyboard Lock is optional.
+    }
+  }
+
+  function pauseForFullscreenExit() {
+    if (state.mode === 'entering') {
+      pauseAfterTransition = true;
+      return;
+    }
+    if (state.mode !== 'playing') return;
+    clearAllTransientInputs();
+    if (net.active) {
+      state.coopMenuOpen = true;
+      ui.btnRestartPause?.classList.toggle('hidden', !net.isHost);
+      if (ui.btnRestartPause) {
+        ui.btnRestartPause.title = 'Return to Lobby';
+        ui.btnRestartPause.setAttribute('aria-label', 'Return to Lobby');
+      }
+    } else {
+      state.mode = 'paused';
+      ui.btnRestartPause?.classList.remove('hidden');
+      if (ui.btnRestartPause) {
+        ui.btnRestartPause.title = 'Restart';
+        ui.btnRestartPause.setAttribute('aria-label', 'Restart');
+      }
+    }
+    syncControlOverlays();
+    ui.pauseScreen.classList.remove('hidden');
+  }
+
   async function toggleFullscreen() {
     const docEl = document.documentElement;
     try {
       if (isFullscreenActive()) {
+        // Deliberately leaving fullscreen with F or a button should not interrupt play.
+        manualFullscreenExit = true;
         const exitFn =
           document.exitFullscreen ||
           document.webkitExitFullscreen ||
@@ -13733,6 +13825,7 @@ import {
             reqPromise = reqFn.call(docEl);
           }
           await reqPromise;
+          syncFullscreenKeyboardLock();
         } else {
           showFsToast('FULLSCREEN NOT SUPPORTED ON THIS BROWSER');
         }
@@ -13745,8 +13838,10 @@ import {
         }
       }
     } catch {
+      if (isFullscreenActive()) manualFullscreenExit = false;
       // Ignore user-gesture or unsupported fullscreen rejections
     } finally {
+      syncFullscreenKeyboardLock();
       syncFullscreenButton();
       resize();
     }
@@ -13792,28 +13887,24 @@ import {
   });
   ui.btnCloseSettings?.addEventListener('click', closeSettingsModal);
   ui.btnSettingsDone?.addEventListener('click', closeSettingsModal);
-  ui.btnSettingsReset?.addEventListener('click', () => {
-    userSettings = { ...DEFAULT_USER_SETTINGS };
-    saveUserSettings();
-    applyUserSettings();
-  });
-  ui.setMasterVol?.addEventListener('input', (e) => {
-    userSettings.masterVol = clamp(Number(e.target.value) || 0, 0, 100);
-    saveUserSettings();
-    applyUserSettings();
-  });
   ui.setSfxVol?.addEventListener('input', (e) => {
-    userSettings.sfxVol = clamp(Number(e.target.value) || 0, 0, 100);
+    userSettings.sfxVol = normalizeVolume(Number(e.target.value), 0);
     saveUserSettings();
     applyUserSettings();
   });
-  for (const btn of ui.setUiScaleBtns || []) {
-    btn.addEventListener('click', () => {
-      userSettings.uiScale = btn.dataset.uiScale || 'normal';
-      saveUserSettings();
-      applyUserSettings();
-    });
-  }
+  ui.setSfxVol?.addEventListener('keydown', (e) => {
+    const current = normalizeVolume(userSettings.sfxVol);
+    let next;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') next = current + 5;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') next = current - 5;
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+    userSettings.sfxVol = clamp(next, 0, 100);
+    saveUserSettings();
+    applyUserSettings();
+  });
+
   ui.setReduceMotion?.addEventListener('click', () => {
     userSettings.reduceMotion = !userSettings.reduceMotion;
     saveUserSettings();
@@ -14007,14 +14098,29 @@ import {
     toggleFullscreen();
   });
   ui.btnTitleMute?.addEventListener('click', toggleMute);
-  document.addEventListener('fullscreenchange', () => {
+  function handleFullscreenChange() {
+    const active = isFullscreenActive();
+    syncFullscreenKeyboardLock();
+    if (wasFullscreenActive && !active) {
+      if (!manualFullscreenExit) {
+        pauseForFullscreenExit();
+        lastFullscreenExitAt = performance.now();
+        // Suppress a matching Escape event if this browser delivers it after exiting.
+        escapeConsumedByFullscreenExit =
+          state.mode === 'playing' || state.mode === 'paused' || state.mode === 'entering';
+      }
+      manualFullscreenExit = false;
+    } else if (active) {
+      manualFullscreenExit = false;
+    }
+    wasFullscreenActive = active;
     syncFullscreenButton();
     resize();
-  });
-  document.addEventListener('webkitfullscreenchange', () => {
-    syncFullscreenButton();
-    resize();
-  });
+  }
+  document.addEventListener('fullscreenchange', handleFullscreenChange);
+  document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+  wasFullscreenActive = isFullscreenActive();
+  syncFullscreenKeyboardLock();
   syncFullscreenButton();
 
   ui.btnMute.addEventListener('click', toggleMute);
