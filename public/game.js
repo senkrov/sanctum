@@ -10,7 +10,7 @@
  *  - Hybrid controls: Laptop Keyboard-Only, Mouse & Keyboard, Mobile Multi-Touch
  * ============================================================================ */
 import { createTitleGateRenderer } from './title-gate.js';
-import { MusicEngine, computeLowHealthAudioCurve } from './music.js';
+import { MusicEngine, computeLowHealthAudioCurve, DEFAULT_SOUNDPACK_ID, SOUNDPACK_MAP } from './music.js';
 import {
   ENEMY_IDS,
   WARDEN_IDS,
@@ -3422,6 +3422,7 @@ import {
     setSfxVal: document.getElementById('set-sfx-val'),
     setMusicVol: document.getElementById('set-music-vol'),
     setMusicVal: document.getElementById('set-music-val'),
+    setSoundpackBtns: Array.from(document.querySelectorAll('#set-soundtrack-group [data-soundpack]')),
     setReduceMotion: document.getElementById('set-reduce-motion'),
     rotatePrompt: document.getElementById('rotate-prompt'),
     btnRotateFs: document.getElementById('btn-rotate-fs'),
@@ -3443,8 +3444,12 @@ import {
     version: 2,
     sfxVol: 100,
     musicVol: 60,
+    soundpack: DEFAULT_SOUNDPACK_ID,
     reduceMotion: false
   };
+  function normalizeSoundpack(value) {
+    return typeof value === 'string' && SOUNDPACK_MAP[value] ? value : DEFAULT_SOUNDPACK_ID;
+  }
   function normalizeVolume(value, fallback = 100) {
     if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
     const bounded = clamp(value, 0, 100);
@@ -3476,8 +3481,15 @@ import {
         );
       }
       userSettings.musicVol = normalizeVolume(parsed.musicVol, 60);
+      userSettings.soundpack = normalizeSoundpack(parsed.soundpack);
       if (typeof parsed.reduceMotion === 'boolean') userSettings.reduceMotion = parsed.reduceMotion;
-      if (parsed.version !== 2 || 'uiScale' in parsed || 'masterVol' in parsed || typeof parsed.musicVol !== 'number') {
+      if (
+        parsed.version !== 2 ||
+        'uiScale' in parsed ||
+        'masterVol' in parsed ||
+        typeof parsed.musicVol !== 'number' ||
+        parsed.soundpack !== userSettings.soundpack
+      ) {
         saveUserSettings();
       }
     } catch {
@@ -3509,6 +3521,14 @@ import {
     if (ui.setSfxVal) ui.setSfxVal.textContent = `${userSettings.sfxVol}%`;
     if (ui.setMusicVol) ui.setMusicVol.value = String(userSettings.musicVol);
     if (ui.setMusicVal) ui.setMusicVal.textContent = `${userSettings.musicVol}%`;
+    if (ui.setSoundpackBtns && ui.setSoundpackBtns.length) {
+      for (const btn of ui.setSoundpackBtns) {
+        const active = btn.dataset.soundpack === userSettings.soundpack;
+        btn.classList.toggle('is-on', active);
+        btn.setAttribute('aria-checked', String(active));
+        btn.tabIndex = active ? 0 : -1;
+      }
+    }
     if (ui.setReduceMotion) {
       ui.setReduceMotion.textContent = userSettings.reduceMotion ? 'ON' : 'OFF';
       ui.setReduceMotion.setAttribute('aria-pressed', String(userSettings.reduceMotion));
@@ -3519,6 +3539,7 @@ import {
   function applyUserSettings() {
     sfx.setVolumes(1, userSettings.sfxVol / 100);
     music.setVolume(userSettings.musicVol / 100);
+    music.setSoundpack(userSettings.soundpack);
     document.body.classList.toggle('reduce-motion', Boolean(userSettings.reduceMotion));
     if (titleGate) titleGate.setReduceMotion(userSettings.reduceMotion);
     syncSettingsDom();
@@ -13988,7 +14009,43 @@ import {
     applyUserSettings();
   });
 
-  ui.setReduceMotion?.addEventListener('click', () => {
+  function selectSoundpack(packId, focusBtn = false) {
+    const next = normalizeSoundpack(packId);
+    music.unlock();
+    userSettings.soundpack = next;
+    saveUserSettings();
+    applyUserSettings();
+    if (focusBtn && ui.setSoundpackBtns) {
+      const target = ui.setSoundpackBtns.find((b) => b.dataset.soundpack === next);
+      target?.focus();
+    }
+  }
+  if (ui.setSoundpackBtns && ui.setSoundpackBtns.length) {
+    ui.setSoundpackBtns.forEach((btn, idx) => {
+      btn.addEventListener('click', () => {
+        selectSoundpack(btn.dataset.soundpack);
+      });
+      btn.addEventListener('keydown', (e) => {
+        const len = ui.setSoundpackBtns.length;
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (idx + 1) % len;
+        else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIdx = (idx - 1 + len) % len;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = len - 1;
+        else if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          e.stopPropagation();
+          selectSoundpack(btn.dataset.soundpack, true);
+          return;
+        } else return;
+        e.preventDefault();
+        e.stopPropagation();
+        selectSoundpack(ui.setSoundpackBtns[nextIdx].dataset.soundpack, true);
+      });
+    });
+  }
+
+    ui.setReduceMotion?.addEventListener('click', () => {
     userSettings.reduceMotion = !userSettings.reduceMotion;
     saveUserSettings();
     applyUserSettings();

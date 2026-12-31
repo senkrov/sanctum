@@ -1,176 +1,27 @@
 /* ============================================================================
- * SANCTUM — Procedural EDM / Retro-Gritty Web Audio Soundtrack Engine
- * Zero-dependency vanilla ES module. Data-driven & live-tweakable (for Music Lab).
- * 100% original patterns. Local-only (never synced in co-op).
+ * SANCTUM — Procedural Soundpack Web Audio Engine
+ * Zero-dependency vanilla ES module. Supports multiple selectable soundpacks
+ * with seamless state blending, tight bus EQ, synced lead echo, sidechain
+ * pumping, and engine-wide low-health audio muffling.
  * ============================================================================ */
 
-export const ROOT_NOTES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+import bloodRave from './soundpacks/blood-rave.js';
+import darksynth from './soundpacks/darksynth.js';
+import chipMetal from './soundpacks/chip-metal.js';
 
-export const SCALES = {
+export const SOUNDPACKS = Object.freeze([bloodRave, darksynth, chipMetal]);
+export const SOUNDPACK_MAP = Object.freeze(
+  Object.fromEntries(SOUNDPACKS.map((p) => [p.id, p]))
+);
+export const DEFAULT_SOUNDPACK_ID = 'blood-rave';
+
+const ROOT_NOTES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+const SCALES = {
   harmonicMinor: [0, 2, 3, 5, 7, 8, 11],
   minor: [0, 2, 3, 5, 7, 8, 10],
   phrygianDominant: [0, 1, 4, 5, 7, 8, 10],
   phrygian: [0, 1, 3, 5, 7, 8, 10],
   dorian: [0, 2, 3, 5, 7, 9, 10]
-};
-
-export const DRUM_PATTERNS = {
-  'four-on-floor': {
-    label: 'Four-on-Floor',
-    snare: [4, 12],
-    clap: [4, 12],
-    hat: [0, 2, 4, 6, 8, 10, 12, 14],
-    hatBusy: [2, 3, 6, 10, 11, 14, 15],
-    openHat: [2, 6, 10, 14]
-  },
-  breakbeat: {
-    label: 'Breakbeat',
-    snare: [4, 12],
-    clap: [4, 12],
-    hat: [0, 2, 4, 6, 8, 10, 12, 14],
-    hatBusy: [1, 3, 7, 9, 11, 15],
-    openHat: [6, 14]
-  },
-  halftime: {
-    label: 'Half-Time',
-    snare: [8],
-    clap: [8],
-    hat: [0, 2, 4, 6, 8, 10, 12, 14],
-    hatBusy: [3, 6, 7, 11, 14, 15],
-    openHat: [4, 12]
-  },
-  dnb: {
-    label: 'DnB / Double',
-    snare: [4, 12],
-    clap: [4, 12],
-    hat: [0, 2, 4, 6, 8, 10, 12, 14],
-    hatBusy: [1, 3, 5, 7, 9, 11, 13, 15],
-    openHat: [6, 14]
-  }
-};
-
-export const KICK_PATTERNS = {
-  '4/4': [0, 4, 8, 12],
-  breakbeat: [0, 6, 10],
-  syncopated: [0, 3, 6, 10, 12],
-  double: [0, 2, 8, 10, 14]
-};
-
-export const ARP_PATTERNS = {
-  gothic: [0, 2, 4, 7, 4, 2, 5, 4],
-  up: [0, 2, 4, 7],
-  down: [7, 4, 2, 0],
-  updown: [0, 2, 4, 7, 4, 2],
-  octaves: [0, 7, 0, 7, 2, 9, 4, 11]
-};
-
-export const LAYER_NAMES = ['kick', 'snare', 'hats', 'bass', 'lead', 'arp', 'pads', 'riser'];
-
-/**
- * Single source of truth for SANCTUM's default soundtrack settings.
- * Both game.js and lab/music-lab.html consume this preset.
- */
-export const DEFAULT_MUSIC_PRESET = Object.freeze({
-  bpm: 152,
-  titleBpm: 112,
-  bossBpm: 162,
-  rootKey: 'D',
-  scale: 'harmonicMinor',
-  bossScale: 'phrygianDominant',
-  drumPattern: 'four-on-floor',
-  kickPattern: '4/4',
-  bassStyle: 'reese', // 'wobble' | 'reese' | 'pluck'
-  leadWaveform: 'sawtooth', // 'sawtooth' | 'pulse25' | 'pulse12' | 'square'
-  arpPattern: 'gothic', // 'gothic' | 'up' | 'down' | 'updown' | 'octaves'
-  arpRate: '1/16', // '1/8' | '1/16' | '1/16t'
-  sidechainAmount: 0.72,
-  grit: 0.34,
-  filterCutoff: 14500,
-  swing: 0.06,
-  intensity: 1, // 1..4
-  lowHpThreshold: 0.30,
-  lowHpMinCutoff: 720,
-  lowHpMinGain: 0.55,
-  heartbeatEnabled: true
-});
-
-// Scale-degree compositions (transposed live by rootKey + scale)
-// Degree 0..6 = scale degrees; >=7 wraps octave up; null = rest.
-const TRACK_PATTERNS = {
-  title: {
-    bars: 8,
-    // 8 bar root degrees (minor progression: i -> VI -> iv -> V -> i -> VII -> VI -> V)
-    chords: [0, 5, 3, 4, 0, 6, 5, 4],
-    // 16 steps/bar x 8 bars = 128 steps (sparse brooding dark-EDM pulse)
-    lead: [
-      // Bar 1
-      4, null, null, null, 5, null, 4, null, 2, null, null, null, null, null, null, null,
-      // Bar 2
-      0, null, null, null, null, null, 2, null, 3, null, null, null, null, null, null, null,
-      // Bar 3
-      4, null, null, null, 3, null, 2, null, 1, null, null, null, null, null, null, null,
-      // Bar 4
-      1, null, null, null, null, null, -1, null, 0, null, null, null, null, null, null, null,
-      // Bar 5
-      0, null, 2, null, 4, null, 7, null, 6, null, null, 5, 4, null, null, null,
-      // Bar 6
-      3, null, null, null, 4, null, 5, null, 4, null, 2, null, null, null, null, null,
-      // Bar 7
-      2, null, 3, null, 4, null, 2, null, 1, null, null, null, null, null, null, null,
-      // Bar 8
-      1, null, null, null, 4, null, null, null, 6, null, null, null, null, null, null, null
-    ],
-    bassRhythm: [0, 8, 12]
-  },
-  combat: {
-    bars: 8,
-    // Driving dark EDM progression: i -> VI -> VII -> V -> i -> iv -> VI -> V
-    chords: [0, 5, 6, 4, 0, 3, 5, 4],
-    // 128 steps (16th notes) — energetic, punchy battle lead
-    lead: [
-      // Bar 1
-      7, null, 4, null, 2, null, 4, 5, 4, null, 3, null, 2, null, 1, null,
-      // Bar 2
-      2, null, 0, null, 5, null, 4, null, 3, null, 2, null, 0, null, 2, null,
-      // Bar 3
-      1, null, 3, null, 6, null, 5, null, 4, null, 3, null, 1, null, 3, null,
-      // Bar 4
-      4, null, null, 4, 1, null, 4, null, 6, null, null, 6, 4, null, 3, null,
-      // Bar 5
-      7, null, 9, null, 8, null, 7, null, 6, null, 5, null, 4, null, 2, null,
-      // Bar 6
-      3, null, 5, null, 7, null, 6, null, 5, null, 4, null, 3, null, 2, null,
-      // Bar 7
-      2, null, 5, null, 7, null, 6, 5, 4, null, 3, null, 2, null, 0, null,
-      // Bar 8
-      1, null, 4, null, 6, null, 8, null, 6, null, 4, null, 3, null, 1, null
-    ],
-    bassRhythm: [0, 2, 3, 4, 6, 8, 10, 11, 12, 14]
-  },
-  boss: {
-    bars: 8,
-    // Heavy Phrygian Dominant boss drop: I -> bII -> I -> bVII -> bVI -> V -> bII -> V
-    chords: [0, 1, 0, 6, 5, 4, 1, 4],
-    lead: [
-      // Bar 1: heavy angular drop riff
-      7, null, 7, 8, 7, null, 4, null, 2, null, 4, null, 7, null, 6, null,
-      // Bar 2
-      5, null, 5, 4, 3, null, 1, null, 3, null, 5, null, 8, null, 7, null,
-      // Bar 3
-      7, null, 9, null, 8, null, 7, null, 6, null, 5, null, 4, null, 2, null,
-      // Bar 4
-      3, null, 6, null, 8, null, 7, null, 6, null, 4, null, 3, null, 1, null,
-      // Bar 5
-      7, null, 9, null, 7, null, 5, null, 2, null, 5, null, 7, null, 6, null,
-      // Bar 6
-      6, null, 8, null, 6, null, 4, null, 1, null, 4, null, 6, null, 8, null,
-      // Bar 7
-      10, null, 9, null, 8, null, 7, null, 5, null, 3, null, 8, null, 7, null,
-      // Bar 8
-      6, null, 6, null, 4, null, 8, null, 6, null, 4, null, 3, null, 1, null
-    ],
-    bassRhythm: [0, 1, 3, 4, 6, 8, 9, 11, 12, 14]
-  }
 };
 
 function clamp(v, lo, hi) {
@@ -179,7 +30,7 @@ function clamp(v, lo, hi) {
 
 function rootIndex(rootKey) {
   const idx = ROOT_NOTES.indexOf(rootKey);
-  return idx >= 0 ? idx : 2; // Default D
+  return idx >= 0 ? idx : 2;
 }
 
 function degreeToFreq(rootKey, scaleName, degree, baseOctave = 4) {
@@ -193,12 +44,20 @@ function degreeToFreq(rootKey, scaleName, degree, baseOctave = 4) {
 }
 
 function createPulseWave(ctx, duty) {
-  const harmonics = 28;
+  const harmonics = 26;
   const real = new Float32Array(harmonics + 1);
   const imag = new Float32Array(harmonics + 1);
   for (let k = 1; k <= harmonics; k++) {
     imag[k] = (2 / (k * Math.PI)) * Math.sin(k * Math.PI * duty);
   }
+  return ctx.createPeriodicWave(real, imag, { disableNormalization: false });
+}
+
+function createChoirOrganWave(ctx) {
+  const real = new Float32Array(13);
+  const imag = new Float32Array([
+    0, 1.0, 0.52, 0.34, 0.24, 0.12, 0.15, 0.04, 0.09, 0.02, 0.04, 0.01, 0.02
+  ]);
   return ctx.createPeriodicWave(real, imag, { disableNormalization: false });
 }
 
@@ -210,10 +69,9 @@ function createGritCurve(amount) {
     for (let i = 0; i < n; i++) curve[i] = (i * 2) / (n - 1) - 1;
     return curve;
   }
-  // Hybrid soft-clip overdrive + retro bitcrush quantization
-  const drive = 1 + amt * 4.5;
-  const steps = Math.max(6, Math.round(64 - amt * 52));
-  const crushMix = amt * 0.65;
+  const drive = 1 + amt * 3.2;
+  const steps = Math.max(8, Math.round(72 - amt * 54));
+  const crushMix = amt * 0.45;
   for (let i = 0; i < n; i++) {
     const x = (i * 2) / (n - 1) - 1;
     const sat = Math.tanh(x * drive) / Math.tanh(drive);
@@ -240,8 +98,8 @@ function createNoiseBuffer(ctx, durationSec = 0.4, holdSamples = 2) {
 }
 
 /**
- * Shared low-HP muffle math (used by both MusicEngine and SoundEngine in game.js).
- * Starts at threshold (default 30% HP) and ramps progressively toward 0% HP.
+ * Shared low-HP muffle curve (applies to ALL soundpacks AND SFX bus in game.js).
+ * Starts at 30% HP and progressively muffles toward 0% HP.
  */
 export function computeLowHealthAudioCurve(hpFraction, threshold = 0.30, minCutoff = 720, minGain = 0.55) {
   const hp = clamp(Number.isFinite(hpFraction) ? hpFraction : 1, 0, 1);
@@ -249,7 +107,6 @@ export function computeLowHealthAudioCurve(hpFraction, threshold = 0.30, minCuto
     return { factor: 0, cutoff: 20000, gain: 1.0, heartbeat: 0 };
   }
   const t = clamp((threshold - hp) / Math.max(0.01, threshold), 0, 1);
-  // Smooth ease-in-out curve for natural feel
   const shaped = t * t * (3 - 2 * t);
   const cutoff = Math.round(20000 * Math.pow(minCutoff / 20000, shaped));
   const gain = 1.0 - (1.0 - minGain) * shaped;
@@ -262,23 +119,24 @@ export class MusicEngine {
     this.getAudioContext = typeof options.getAudioContext === 'function' ? options.getAudioContext : null;
     this.ctx = null;
 
-    // Live-tweakable parameters (cloned from DEFAULT_MUSIC_PRESET)
-    this.params = { ...DEFAULT_MUSIC_PRESET };
-    this._labMode = Boolean(options.labMode);
+    this.pack = SOUNDPACK_MAP[options.soundpack] || SOUNDPACK_MAP[DEFAULT_SOUNDPACK_ID];
+    this.soundpackId = this.pack.id;
 
-    // Per-layer mute/solo state
-    this.layerMute = Object.fromEntries(LAYER_NAMES.map((k) => [k, false]));
-    this.layerSolo = Object.fromEntries(LAYER_NAMES.map((k) => [k, false]));
-
-    // Audio nodes (separate music bus)
-    this.musicGain = null;      // user MUSIC volume + mute
-    this.lowHpFilter = null;    // master low-pass for low HP + pause + user filterCutoff
-    this.lowHpGain = null;      // low-HP & pause ducking
-    this.gritShaper = null;     // retro bitcrush / waveshaper
-    this.sidechainBus = null;   // pads + bass route here for kick-triggered pumping
-    this.dryBus = null;         // drums + lead + arp + riser route here
-    this.stingerGain = null;    // stingers bypass sidechain
-    this.heartbeatGain = null;  // critical-HP heartbeat bus
+    // Audio buses (strictly separate from SFX)
+    this.musicGain = null;
+    this.lowHpFilter = null;
+    this.lowHpGain = null;
+    this.packFadeGain = null;
+    this.gritShaper = null;
+    this.sidechainBus = null;
+    this.drumBus = null;
+    this.bassBus = null;
+    this.padBus = null;
+    this.leadBus = null;
+    this.leadDelay = null;
+    this.leadDelayWet = null;
+    this.stingerGain = null;
+    this.heartbeatGain = null;
 
     this.waves = null;
     this.snareNoiseBuf = null;
@@ -292,21 +150,21 @@ export class MusicEngine {
     this.unlocked = false;
 
     this.hpFraction = 1.0;
+    this.intensity = 1; // 1..4
+    this.bossMajor = false;
     this.desiredTrack = 'title';
     this.activeTrack = null;
-    this.bossMajor = false;
 
-    // Build / Drop performance state
     this._buildStepsRemaining = 0;
     this._buildTotalSteps = 16;
     this._dropAccentSteps = 0;
 
-    // Scheduler state
     this._timerId = null;
     this._stepIndex = 0;
     this._nextNoteTime = 0;
     this._nextHeartbeatTime = 0;
     this._stingerDuckUntil = 0;
+    this._packSwapTimer = null;
     this._autoUnlockBound = false;
   }
 
@@ -315,22 +173,60 @@ export class MusicEngine {
     if (!ctx) return false;
     this.ctx = ctx;
 
-    // Separate Music Bus:
-    // (sidechainBus + dryBus) -> gritShaper -> lowHpFilter -> lowHpGain -> musicGain -> destination
+    // Sub-buses with clean EQ separation (prevents mud & harshness)
+    this.drumBus = ctx.createGain();
+    this.drumBus.gain.value = 1.0;
+
+    this.bassBus = ctx.createGain();
+    this.bassBus.gain.value = 1.0;
+    const bassHpf = ctx.createBiquadFilter();
+    bassHpf.type = 'highpass';
+    bassHpf.frequency.value = 34;
+    const bassLpf = ctx.createBiquadFilter();
+    bassLpf.type = 'lowpass';
+    bassLpf.frequency.value = 2300;
+
+    this.padBus = ctx.createGain();
+    this.padBus.gain.value = 1.0;
+    const padHpf = ctx.createBiquadFilter();
+    padHpf.type = 'highpass';
+    padHpf.frequency.value = 230; // keep pads out of the kick/bass sub zone!
+
+    this.leadBus = ctx.createGain();
+    this.leadBus.gain.value = 1.0;
+    const leadHpf = ctx.createBiquadFilter();
+    leadHpf.type = 'highpass';
+    leadHpf.frequency.value = 250;
+    const leadLpf = ctx.createBiquadFilter();
+    leadLpf.type = 'lowpass';
+    leadLpf.frequency.value = 6400; // tame digital harshness
+
+    // Subtle tempo-synced lead echo (high-passed + low-passed so it stays airy, never muddy)
+    this.leadDelay = ctx.createDelay(1.0);
+    this.leadDelay.delayTime.value = 0.28;
+    const delayFb = ctx.createGain();
+    delayFb.gain.value = 0.26;
+    const delayFilt = ctx.createBiquadFilter();
+    delayFilt.type = 'bandpass';
+    delayFilt.frequency.value = 1600;
+    delayFilt.Q.value = 0.6;
+    this.leadDelayWet = ctx.createGain();
+    this.leadDelayWet.gain.value = this.pack.synth.leadDelayWet || 0.16;
+
     this.sidechainBus = ctx.createGain();
     this.sidechainBus.gain.value = 1.0;
 
-    this.dryBus = ctx.createGain();
-    this.dryBus.gain.value = 1.0;
-
     this.gritShaper = ctx.createWaveShaper();
-    this.gritShaper.curve = createGritCurve(this.params.grit);
-    this.gritShaper.oversample = 'none'; // intentionally raw retro aliasing
+    this.gritShaper.curve = createGritCurve(this.pack.synth.grit);
+    this.gritShaper.oversample = 'none';
+
+    this.packFadeGain = ctx.createGain();
+    this.packFadeGain.gain.value = 1.0;
 
     this.lowHpFilter = ctx.createBiquadFilter();
     this.lowHpFilter.type = 'lowpass';
     this.lowHpFilter.frequency.value = this._effectiveFilterCutoff();
-    this.lowHpFilter.Q.value = 0.75;
+    this.lowHpFilter.Q.value = 0.72;
 
     this.lowHpGain = ctx.createGain();
     this.lowHpGain.gain.value = this._effectiveDuckGain();
@@ -344,22 +240,32 @@ export class MusicEngine {
     this.musicGain = ctx.createGain();
     this.musicGain.gain.value = this._effectiveMasterGain();
 
-    // Soft safety limiter on music bus so stacked EDM drops never clip harshly
     const comp = typeof ctx.createDynamicsCompressor === 'function' ? ctx.createDynamicsCompressor() : null;
     if (comp) {
-      comp.threshold.value = -10;
+      comp.threshold.value = -9;
       comp.knee.value = 8;
       comp.ratio.value = 5;
       comp.attack.value = 0.004;
-      comp.release.value = 0.12;
+      comp.release.value = 0.11;
     }
 
+    // Wire EQ sub-buses
+    this.bassBus.connect(bassHpf).connect(bassLpf).connect(this.sidechainBus);
+    this.padBus.connect(padHpf).connect(this.sidechainBus);
     this.sidechainBus.connect(this.gritShaper);
-    this.dryBus.connect(this.gritShaper);
-    this.gritShaper.connect(this.lowHpFilter);
-    this.lowHpFilter.connect(this.lowHpGain);
-    this.lowHpGain.connect(this.musicGain);
+
+    this.leadBus.connect(leadHpf).connect(leadLpf);
+    leadLpf.connect(this.gritShaper);
+    leadLpf.connect(this.leadDelay);
+    this.leadDelay.connect(delayFilt).connect(delayFb).connect(this.leadDelay);
+    delayFilt.connect(this.leadDelayWet).connect(this.packFadeGain);
+
+    this.drumBus.connect(this.packFadeGain);
+    this.gritShaper.connect(this.packFadeGain);
+
+    this.packFadeGain.connect(this.lowHpFilter).connect(this.lowHpGain).connect(this.musicGain);
     this.stingerGain.connect(this.musicGain);
+    this.stingerGain.connect(this.leadDelay);
     this.heartbeatGain.connect(this.musicGain);
 
     if (comp) {
@@ -370,12 +276,31 @@ export class MusicEngine {
 
     this.waves = {
       pulse25: createPulseWave(ctx, 0.25),
-      pulse12: createPulseWave(ctx, 0.125)
+      pulse12: createPulseWave(ctx, 0.125),
+      organ: createChoirOrganWave(ctx)
     };
-    this.snareNoiseBuf = createNoiseBuffer(ctx, 0.28, 3);
+    this.snareNoiseBuf = createNoiseBuffer(ctx, 0.32, 3);
     this.hatNoiseBuf = createNoiseBuffer(ctx, 0.16, 1);
-    this.riserNoiseBuf = createNoiseBuffer(ctx, 2.5, 2);
+    this.riserNoiseBuf = createNoiseBuffer(ctx, 2.6, 2);
+
+    this._syncPackNodes();
     return true;
+  }
+
+  _syncPackNodes() {
+    if (!this.ctx) return;
+    const s = this.pack.synth;
+    if (this.gritShaper) this.gritShaper.curve = createGritCurve(s.grit);
+    if (this.leadDelayWet) this.leadDelayWet.gain.setTargetAtTime(s.leadDelayWet ?? 0.16, this.ctx.currentTime, 0.05);
+    this._syncDelayTime();
+  }
+
+  _syncDelayTime() {
+    if (!this.ctx || !this.leadDelay) return;
+    const bpm = this._currentBpm(this.activeTrack || 'combat');
+    const stepDur = 60 / bpm / 4;
+    const delaySec = clamp(stepDur * (this.pack.synth.leadDelaySteps || 3), 0.08, 0.6);
+    this.leadDelay.delayTime.setTargetAtTime(delaySec, this.ctx.currentTime, 0.06);
   }
 
   _ensureContext() {
@@ -391,29 +316,20 @@ export class MusicEngine {
 
   _effectiveMasterGain() {
     if (this.muted || this.tabHidden || this.volume <= 0.0001) return 0;
-    return 0.46 * this.volume;
+    const trim = Number(this.pack.gainTrim) || 1.0;
+    return 0.48 * trim * this.volume;
   }
 
   _effectiveDuckGain() {
     if (this.tabHidden) return 0;
-    const hpCurve = computeLowHealthAudioCurve(
-      this.hpFraction,
-      this.params.lowHpThreshold,
-      this.params.lowHpMinCutoff,
-      this.params.lowHpMinGain
-    );
+    const hpCurve = computeLowHealthAudioCurve(this.hpFraction);
     const pauseMult = this.paused ? 0.36 : 1.0;
     return hpCurve.gain * pauseMult;
   }
 
   _effectiveFilterCutoff() {
-    const hpCurve = computeLowHealthAudioCurve(
-      this.hpFraction,
-      this.params.lowHpThreshold,
-      this.params.lowHpMinCutoff,
-      this.params.lowHpMinGain
-    );
-    const baseCutoff = clamp(Number(this.params.filterCutoff) || 14500, 350, 20000);
+    const hpCurve = computeLowHealthAudioCurve(this.hpFraction);
+    const baseCutoff = clamp(Number(this.pack.synth.filterCutoff) || 15000, 400, 20000);
     const pauseCutoff = this.paused ? 1050 : 20000;
     return Math.min(baseCutoff, hpCurve.cutoff, pauseCutoff);
   }
@@ -436,104 +352,49 @@ export class MusicEngine {
   }
 
   // ==========================================================================
-  // LIVE PARAMETER & LAB API (No Restart Required)
+  // SOUNDPACK SELECTION WITH SEAMLESS CROSSFADE
   // ==========================================================================
 
-  setParams(partial = {}) {
-    let gritChanged = false;
-    let filterChanged = false;
-    for (const [k, v] of Object.entries(partial)) {
-      if (!(k in this.params)) continue;
-      if (this.params[k] === v) continue;
-      this.params[k] = v;
-      if (k === 'grit') gritChanged = true;
-      if (k === 'filterCutoff' || k === 'lowHpThreshold' || k === 'lowHpMinCutoff' || k === 'lowHpMinGain') {
-        filterChanged = true;
+  setSoundpack(packId) {
+    const nextPack = SOUNDPACK_MAP[packId] || SOUNDPACK_MAP[DEFAULT_SOUNDPACK_ID];
+    if (nextPack.id === this.pack.id) return;
+
+    if (this._packSwapTimer !== null) {
+      clearTimeout(this._packSwapTimer);
+      this._packSwapTimer = null;
+    }
+
+    // If not playing yet, swap immediately
+    if (!this.ctx || !this.packFadeGain || !this.unlocked || !this.activeTrack || this.activeTrack === 'gameover') {
+      this.pack = nextPack;
+      this.soundpackId = nextPack.id;
+      this._syncPackNodes();
+      this._applyGains(0.06);
+      return;
+    }
+
+    // Smooth crossfade mid-screen to the exact same state in the new pack!
+    const now = this.ctx.currentTime;
+    this.packFadeGain.gain.cancelScheduledValues(now);
+    this.packFadeGain.gain.setValueAtTime(this.packFadeGain.gain.value, now);
+    this.packFadeGain.gain.linearRampToValueAtTime(0.001, now + 0.14);
+
+    this._packSwapTimer = setTimeout(() => {
+      this._packSwapTimer = null;
+      this.pack = nextPack;
+      this.soundpackId = nextPack.id;
+      this._syncPackNodes();
+      this._stepIndex = 0;
+      if (this.ctx) {
+        const t = this.ctx.currentTime;
+        this._nextNoteTime = t + 0.04;
+        this._applyGains(0.12);
+        this.packFadeGain.gain.cancelScheduledValues(t);
+        this.packFadeGain.gain.setValueAtTime(0.001, t);
+        this.packFadeGain.gain.linearRampToValueAtTime(1.0, t + 0.22);
       }
-    }
-    if (gritChanged && this.gritShaper) {
-      this.gritShaper.curve = createGritCurve(this.params.grit);
-    }
-    if (filterChanged) {
-      this._applyGains(0.08);
-    }
-  }
-
-  getPresetJSON() {
-    return JSON.stringify(
-      {
-        ...this.params,
-        track: this.activeTrack || this.desiredTrack,
-        layerMute: { ...this.layerMute },
-        layerSolo: { ...this.layerSolo }
-      },
-      null,
-      2
-    );
-  }
-
-  setLayerMute(layer, muted) {
-    if (layer in this.layerMute) this.layerMute[layer] = Boolean(muted);
-  }
-
-  setLayerSolo(layer, solo) {
-    if (layer in this.layerSolo) this.layerSolo[layer] = Boolean(solo);
-  }
-
-  isLayerActive(layer) {
-    if (this.layerMute[layer]) return false;
-    const anySolo = LAYER_NAMES.some((k) => this.layerSolo[k]);
-    if (anySolo && !this.layerSolo[layer]) return false;
-    return true;
-  }
-
-  triggerBuild(bars = 1) {
-    this.unlock();
-    this._buildTotalSteps = Math.max(8, Math.round(bars * 16));
-    this._buildStepsRemaining = this._buildTotalSteps;
-    if (this.ctx && this.isLayerActive('riser')) {
-      const bpm = this._currentBpm();
-      const dur = (60 / bpm / 4) * this._buildTotalSteps;
-      this._playRiserSweep(this.dryBus, this.ctx.currentTime + 0.02, dur, 0.24);
-    }
-  }
-
-  triggerDrop() {
-    this.unlock();
-    this._buildStepsRemaining = 0;
-    this._dropAccentSteps = 16;
-    if (this.activeTrack === 'title' || this.activeTrack === 'entering' || !this.activeTrack) {
-      this.setTrack('combat');
-    } else {
-      // Snap to bar downbeat on next step for immediate drop impact
-      this._stepIndex = Math.floor(this._stepIndex / 16) * 16;
-    }
-    if (this.ctx) {
-      this._playDropImpact(this.dryBus, this.ctx.currentTime + 0.015);
-    }
-  }
-
-  setTrack(trackName) {
-    this.desiredTrack = trackName;
-    if (this.unlocked && this.ctx) {
-      this._switchTrack(trackName);
-    }
-  }
-
-  setPlayerHealth(hpFraction) {
-    const next = clamp(Number.isFinite(hpFraction) ? hpFraction : 1, 0, 1);
-    if (Math.abs(this.hpFraction - next) < 0.002) return;
-    this.hpFraction = next;
-    this._applyGains(0.14);
-  }
-
-  getLowHealthState() {
-    return computeLowHealthAudioCurve(
-      this.hpFraction,
-      this.params.lowHpThreshold,
-      this.params.lowHpMinCutoff,
-      this.params.lowHpMinGain
-    );
+      this._syncSchedulerState();
+    }, 145);
   }
 
   // ==========================================================================
@@ -575,12 +436,6 @@ export class MusicEngine {
     }
   }
 
-  stop() {
-    this.activeTrack = null;
-    this._buildStepsRemaining = 0;
-    this._stopScheduler();
-  }
-
   setVolume(normVol) {
     this.volume = clamp(Number(normVol) || 0, 0, 1);
     this._applyGains(0.06);
@@ -598,6 +453,17 @@ export class MusicEngine {
     if (this.paused === next) return;
     this.paused = next;
     this._applyGains(0.16);
+  }
+
+  setPlayerHealth(hpFraction) {
+    const next = clamp(Number.isFinite(hpFraction) ? hpFraction : 1, 0, 1);
+    if (Math.abs(this.hpFraction - next) < 0.002) return;
+    this.hpFraction = next;
+    this._applyGains(0.14);
+  }
+
+  getLowHealthState() {
+    return computeLowHealthAudioCurve(this.hpFraction);
   }
 
   setTabHidden(hidden) {
@@ -638,13 +504,10 @@ export class MusicEngine {
       this.setPlayerHealth(1.0);
     }
 
-    if (!this._labMode) {
-      // Wave intensity layers 1..4
-      if (waveIdx >= 9) this.params.intensity = 4;
-      else if (waveIdx >= 5) this.params.intensity = 3;
-      else if (waveIdx >= 2) this.params.intensity = 2;
-      else this.params.intensity = 1;
-    }
+    if (waveIdx >= 9) this.intensity = 4;
+    else if (waveIdx >= 5) this.intensity = 3;
+    else if (waveIdx >= 2) this.intensity = 2;
+    else this.intensity = 1;
     this.bossMajor = isBoss;
 
     let target = 'title';
@@ -670,30 +533,24 @@ export class MusicEngine {
     }
     const now = this.ctx.currentTime;
     this.activeTrack = trackName;
+    this._syncDelayTime();
 
     if (trackName === 'gameover' || trackName === 'none') {
       this._stopScheduler();
       return;
     }
 
-    // Entering track plays a 1-bar riser straight into the combat drop
     if (trackName === 'entering') {
+      const ent = this.pack.tracks.entering;
       this._stepIndex = 0;
       this._buildTotalSteps = 16;
       this._buildStepsRemaining = 16;
-      if (this.isLayerActive('riser')) {
-        this._playRiserSweep(this.dryBus, now + 0.02, 1.65, 0.25);
-      }
-    } else if (prevTrack === 'entering' && (trackName === 'combat' || trackName === 'boss')) {
-      // Seamless drop impact when gate opens!
+      this._playRiserSweep(this.drumBus, now + 0.02, 1.65, 0.24, ent.riserStartHz, ent.riserEndHz);
+    } else if ((prevTrack === 'entering' || prevTrack === 'combat') && (trackName === 'combat' || trackName === 'boss')) {
       this._stepIndex = 0;
       this._buildStepsRemaining = 0;
       this._dropAccentSteps = 16;
-      this._playDropImpact(this.dryBus, now + 0.02);
-    } else if (trackName === 'boss' && prevTrack === 'combat') {
-      this._stepIndex = 0;
-      this._dropAccentSteps = 16;
-      this._playDropImpact(this.dryBus, now + 0.02);
+      this._playDropImpact(this.drumBus, now + 0.02);
     } else {
       this._stepIndex = 0;
       this._buildStepsRemaining = 0;
@@ -704,17 +561,8 @@ export class MusicEngine {
   }
 
   _currentBpm(trackName = this.activeTrack) {
-    if (this._labMode) return clamp(Number(this.params.bpm) || 152, 80, 210);
-    if (trackName === 'title') return clamp(Number(this.params.titleBpm) || 112, 70, 160);
-    if (trackName === 'boss') return clamp(Number(this.params.bossBpm) || 162, 110, 200);
-    return clamp(Number(this.params.bpm) || 152, 100, 200);
-  }
-
-  _currentScale(trackName = this.activeTrack) {
-    if (!this._labMode && trackName === 'boss') {
-      return this.params.bossScale || 'phrygianDominant';
-    }
-    return this.params.scale || 'harmonicMinor';
+    const tr = this.pack.tracks[trackName] || this.pack.tracks.combat;
+    return clamp(Number(tr.bpm) || 150, 70, 200);
   }
 
   _shouldRunScheduler() {
@@ -760,23 +608,25 @@ export class MusicEngine {
       this._nextNoteTime = now + 0.04;
     }
 
+    const tr = this.pack.tracks[this.activeTrack] || this.pack.tracks.combat;
+    const totalSteps = (tr.bars || 16) * 16;
+
     while (this._nextNoteTime < now + lookahead) {
       const bpm = this._currentBpm(this.activeTrack);
-      const stepDur = 60 / bpm / 4; // 16th-note grid
-      const swingOffset = (this._stepIndex % 2 === 1) ? stepDur * clamp(this.params.swing || 0, 0, 0.45) : 0;
-      this._scheduleStep(this.activeTrack, this._stepIndex, this._nextNoteTime + swingOffset, stepDur);
+      const stepDur = 60 / bpm / 4;
+      const swingOffset = (this._stepIndex % 2 === 1) ? stepDur * clamp(this.pack.synth.swing || 0, 0, 0.4) : 0;
+      this._scheduleStep(this.activeTrack, this._stepIndex % totalSteps, this._nextNoteTime + swingOffset, stepDur);
       this._nextNoteTime += stepDur;
-      this._stepIndex = (this._stepIndex + 1) % 128;
+      this._stepIndex = (this._stepIndex + 1) % totalSteps;
     }
 
-    // Critical-HP heartbeat thump (lub-dub)
-    if (this.params.heartbeatEnabled && !this.paused) {
+    // Critical-HP heartbeat thump (applies across all soundpacks)
+    if (!this.paused) {
       const hpState = this.getLowHealthState();
       if (hpState.heartbeat > 0.01) {
         if (this._nextHeartbeatTime < now - 0.3) this._nextHeartbeatTime = now + 0.05;
         while (this._nextHeartbeatTime < now + lookahead) {
           this._playHeartbeat(this.heartbeatGain, this._nextHeartbeatTime, 0.22 * hpState.heartbeat);
-          // Faster pulse as HP approaches 0 (0.90s -> 0.62s)
           this._nextHeartbeatTime += 0.90 - hpState.heartbeat * 0.28;
         }
       }
@@ -784,207 +634,183 @@ export class MusicEngine {
   }
 
   // ==========================================================================
-  // CORE STEP SCHEDULER
+  // STEP SCHEDULER
   // ==========================================================================
 
   _scheduleStep(trackName, step, time, stepDur) {
-    const inBar = step % 16;
-    const bar = Math.floor(step / 16) % 8;
-    const intensity = clamp(Math.round(this.params.intensity || 1), 1, 4);
-    const root = this.params.rootKey || 'D';
-    const scale = this._currentScale(trackName);
+    const synth = this.pack.synth;
 
-    // 1. GATE ENTERING / ACTIVE BUILD RISER
-    if (trackName === 'entering' || this._buildStepsRemaining > 0) {
+    // 1. GATE ENTERING RISER
+    if (trackName === 'entering') {
+      const ent = this.pack.tracks.entering;
       const total = Math.max(8, this._buildTotalSteps);
       const progress = clamp(1 - this._buildStepsRemaining / total, 0, 1);
       if (this._buildStepsRemaining > 0) this._buildStepsRemaining--;
+      const inBar = step % 16;
 
-      // Accelerating EDM snare/clap build roll
       const hitSnare =
         (progress < 0.45 && inBar % 4 === 0) ||
         (progress >= 0.45 && progress < 0.78 && inBar % 2 === 0) ||
         (progress >= 0.78);
-      if (hitSnare && this.isLayerActive('snare')) {
-        this._playSnareClap(this.dryBus, time, 0.14 + progress * 0.16, 1400 + progress * 1600);
+      if (hitSnare) {
+        this._playSnare(this.drumBus, time, 0.14 + progress * 0.15, synth.snareStyle);
       }
-      if (inBar % 4 === 0 && progress < 0.75 && this.isLayerActive('kick')) {
-        this._playKick(this.dryBus, time, 0.26, 150);
+      if (inBar % 4 === 0 && progress < 0.75) {
+        this._playKick(this.drumBus, time, 0.28, 150);
         this._triggerSidechain(time, stepDur * 2.2);
       }
-      // Rising synth arp
-      if (this.isLayerActive('arp')) {
-        const arpDeg = [0, 2, 4, 7][step % 4] + (progress > 0.5 ? 7 : 0);
-        const f = degreeToFreq(root, scale, arpDeg, 4);
-        this._playLeadVoice(this.dryBus, f, time, stepDur * 0.75, 0.13 + progress * 0.08, 'pulse12', 1800 + progress * 3500);
-      }
-      // Rising pad fifths
-      if (inBar % 8 === 0 && this.isLayerActive('pads')) {
-        const chordDeg = progress < 0.5 ? 0 : 4;
-        this._playPadChord(this.sidechainBus, root, scale, chordDeg, time, stepDur * 7.8, 0.17, 1200 + progress * 2200);
-      }
-      // If build finishes during live combat/boss, auto-drop!
-      if (trackName !== 'entering' && this._buildStepsRemaining === 0) {
-        this._dropAccentSteps = 16;
-        this._playDropImpact(this.dryBus, time + stepDur);
+      const arpDeg = ent.arpPattern[step % ent.arpPattern.length] + (progress > 0.5 ? 7 : 0);
+      const af = degreeToFreq(ent.rootKey, ent.scale, arpDeg, 4);
+      this._playLeadVoice(this.leadBus, af, time, stepDur * 0.75, 0.13 + progress * 0.08, 'pulse12', 2000 + progress * 3200);
+      if (inBar % 8 === 0) {
+        const cd = ent.chordDegs[progress < 0.5 ? 0 : 1];
+        this._playPadChord(this.padBus, ent.rootKey, ent.scale, cd, time, stepDur * 7.8, 0.18, 1200 + progress * 2000, synth.padStyle);
       }
       return;
     }
 
-    const pat = TRACK_PATTERNS[trackName] || TRACK_PATTERNS.combat;
-    const chordDeg = pat.chords[bar];
-
-    // 2. TITLE THEME (Dark, moody dark-synth/EDM pulse that leads into the drop)
+    // 2. TITLE THEME
     if (trackName === 'title') {
-      if (inBar === 0 && this.isLayerActive('pads')) {
-        this._playPadChord(this.sidechainBus, root, scale, chordDeg, time, stepDur * 15.5, 0.18, 1050);
+      const tr = this.pack.tracks.title;
+      const inBar = step % 16;
+      const bar = Math.floor(step / 16) % tr.bars;
+      const chordDeg = tr.chords[bar];
+
+      if (inBar === 0) {
+        this._playPadChord(this.padBus, tr.rootKey, tr.scale, chordDeg, time, stepDur * 15.5, 0.19, 1150, synth.padStyle);
+        if (tr.bellBars && tr.bellBars.includes(bar)) {
+          this._playBell(this.leadBus, degreeToFreq(tr.rootKey, tr.scale, chordDeg, 4), time, 1.8, 0.10);
+        }
       }
-      if (pat.bassRhythm.includes(inBar) && this.isLayerActive('bass')) {
-        const bf = degreeToFreq(root, scale, chordDeg, 2);
-        this._playBass(this.sidechainBus, bf, time, stepDur * 3.5, 0.25, 'reese', stepDur);
+      if (tr.bassRhythm.includes(inBar)) {
+        const bf = degreeToFreq(tr.rootKey, tr.scale, chordDeg, 2);
+        this._playBass(this.bassBus, bf, time, stepDur * (tr.bassRhythm.length > 4 ? 1.5 : 3.4), 0.25, tr.bassStyle, stepDur);
       }
-      const lDeg = pat.lead[step];
-      if (lDeg !== null && lDeg !== undefined && this.isLayerActive('lead')) {
-        const lf = degreeToFreq(root, scale, lDeg, 4);
-        this._playLeadVoice(this.dryBus, lf, time, stepDur * 2.8, 0.15, 'pulse25', 1850);
+      const lDeg = tr.lead[step];
+      if (lDeg !== null && lDeg !== undefined) {
+        const lf = degreeToFreq(tr.rootKey, tr.scale, lDeg, 4);
+        this._playLeadVoice(this.leadBus, lf, time, stepDur * 2.6, 0.16, tr.leadWave, 2200, synth.leadVibratoHz, synth.leadVibratoCents);
       }
-      if (inBar % 4 === 2 && this.isLayerActive('arp')) {
-        const af = degreeToFreq(root, scale, chordDeg + ((step / 4) % 2 === 0 ? 4 : 7), 4);
-        this._playLeadVoice(this.dryBus, af, time, stepDur * 0.7, 0.06, 'pulse12', 1400);
+      if (inBar % 4 === 2 && tr.arp) {
+        const af = degreeToFreq(tr.rootKey, tr.scale, chordDeg + tr.arp[(step / 4) % tr.arp.length], 4);
+        this._playLeadVoice(this.leadBus, af, time, stepDur * 0.72, 0.065, tr.arpWave || 'pulse12', 1700);
       }
-      if (bar >= 4 && (inBar === 0 || inBar === 8) && this.isLayerActive('kick')) {
-        this._playKick(this.dryBus, time, 0.20, 115);
-        this._triggerSidechain(time, stepDur * 2.8);
+      if (bar >= (tr.kickBarsFrom ?? 4) && tr.kickSteps.includes(inBar)) {
+        this._playKick(this.drumBus, time, 0.21, 120);
+        this._triggerSidechain(time, stepDur * 2.6);
       }
-      if (bar >= 4 && inBar % 4 === 2 && this.isLayerActive('hats')) {
-        this._playHat(this.dryBus, time, 0.04, false);
+      if (bar >= (tr.kickBarsFrom ?? 4) && tr.hatSteps.includes(inBar)) {
+        this._playHat(this.drumBus, time, 0.045, false);
       }
       return;
     }
 
-    // 3. COMBAT & BOSS (Fast-paced EDM battle track!)
+    // 3. COMBAT & BOSS (16-bar A/B phrases with phrase-boundary fills & risers)
+    const tr = this.pack.tracks[trackName] || this.pack.tracks.combat;
     const isBoss = trackName === 'boss';
-    const drumPreset = DRUM_PATTERNS[this.params.drumPattern] || DRUM_PATTERNS['four-on-floor'];
-    const kickSteps = KICK_PATTERNS[this.params.kickPattern] || KICK_PATTERNS['4/4'];
-    const isFillBar = bar === 3 || bar === 7;
+    const inBar = step % 16;
+    const bar = Math.floor(step / 16) % tr.bars;
+    const chordDeg = tr.chords[bar];
+    const intensity = clamp(Math.round(this.intensity || 1), 1, 4);
+    const isFillBar = tr.fillBars && tr.fillBars.includes(bar);
+    const isRiserBar = tr.riserBars && tr.riserBars.includes(bar);
     const isDropAccent = this._dropAccentSteps > 0;
     if (this._dropAccentSteps > 0) this._dropAccentSteps--;
 
-    // Auto mini-riser at end of bar 8 (last 8 steps) on intensity >= 3 or boss
-    if (bar === 7 && inBar === 8 && (intensity >= 3 || isBoss) && this.isLayerActive('riser')) {
-      this._playRiserSweep(this.dryBus, time, stepDur * 8, 0.15);
+    // Phrase-boundary riser on bar 8 / bar 16 (last 8 steps)
+    if (isRiserBar && inBar === 8 && (intensity >= 3 || isBoss)) {
+      this._playRiserSweep(this.drumBus, time, stepDur * 8, 0.14, 340, 4400);
     }
 
-    // KICK + SIDECHAIN PUMPING
+    // Phrase-boundary crash accent on bar 0 & bar 8 (Section A & Section B downbeats!)
+    if ((bar === 0 || bar === 8) && inBar === 0) {
+      this._playCrash(this.drumBus, time, isBoss ? 0.15 : 0.11);
+    }
+
+    // KICK + SIDECHAIN
     const kickHit =
-      kickSteps.includes(inBar) ||
-      (isBoss && inBar === 14 && (this.bossMajor || intensity >= 3)) ||
+      tr.kick.includes(inBar) ||
+      (isBoss && this.bossMajor && inBar === 14) ||
       (intensity >= 4 && isFillBar && inBar === 14);
-    if (kickHit && this.isLayerActive('kick')) {
-      this._playKick(this.dryBus, time, isBoss ? 0.38 : 0.34, isBoss ? 165 : 155);
-      this._triggerSidechain(time, stepDur * 2.6);
+    if (kickHit) {
+      this._playKick(this.drumBus, time, isBoss ? 0.37 : 0.33, isBoss ? 165 : 155);
+      this._triggerSidechain(time, stepDur * 2.5);
     }
 
-    // SNARE / CLAP
-    const snareHit =
-      drumPreset.snare.includes(inBar) ||
-      (isFillBar && (intensity >= 3 || isBoss) && (inBar === 14 || inBar === 15));
-    if (snareHit && this.isLayerActive('snare')) {
-      const amp = (inBar === 14 || inBar === 15) ? 0.18 : (isBoss ? 0.28 : 0.24);
-      this._playSnareClap(this.dryBus, time, amp, isBoss ? 2200 : 2000);
-    } else if (intensity >= 2 && inBar === 15 && !isFillBar && this.isLayerActive('snare')) {
-      this._playSnareClap(this.dryBus, time, 0.10, 2600); // ghost clap
+    // SNARE / CLAP (phrase-boundary turnaround fills on bar 8 & bar 16)
+    const fillSnare = isFillBar && (inBar === 13 || inBar === 14 || inBar === 15) && (intensity >= 2 || isBoss);
+    if (tr.snare.includes(inBar) || fillSnare) {
+      const amp = fillSnare && !tr.snare.includes(inBar) ? 0.17 : (isBoss ? 0.27 : 0.24);
+      this._playSnare(this.drumBus, time, amp, synth.snareStyle);
+    } else if (intensity >= 2 && inBar === 15 && !isFillBar) {
+      this._playSnare(this.drumBus, time, 0.09, synth.snareStyle);
     }
 
-    // HATS (Layer 2+ gets busier)
-    if (this.isLayerActive('hats')) {
-      const hatHit =
-        drumPreset.hat.includes(inBar) ||
-        ((intensity >= 2 || isBoss) && drumPreset.hatBusy.includes(inBar));
-      if (hatHit) {
-        const isOpen = (intensity >= 2 || isBoss) && drumPreset.openHat.includes(inBar);
-        this._playHat(this.dryBus, time, isOpen ? 0.085 : 0.055, isOpen);
-      }
+    // HATS
+    const hatHit = tr.hat.includes(inBar) || ((intensity >= 2 || isBoss) && tr.hatBusy.includes(inBar));
+    if (hatHit) {
+      const isOpen = (intensity >= 2 || isBoss) && tr.openHat.includes(inBar);
+      this._playHat(this.drumBus, time, isOpen ? 0.075 : 0.048, isOpen);
     }
 
-    // BASS (Wobble / Reese / Pluck routed through sidechainBus!)
-    if (this.isLayerActive('bass') && pat.bassRhythm.includes(inBar)) {
-      const octaveBoost = (intensity >= 4 || isBoss) && (inBar === 3 || inBar === 11) ? 1 : 0;
-      const bf = degreeToFreq(root, scale, chordDeg, 2 + octaveBoost);
-      const durMult = inBar % 4 === 0 ? 2.0 : 1.35;
-      this._playBass(
-        this.sidechainBus,
-        bf,
-        time,
-        stepDur * durMult,
-        isBoss ? 0.34 : 0.30,
-        this.params.bassStyle || 'reese',
-        stepDur
-      );
+    // BASS (through EQ'd bassBus -> sidechainBus)
+    if (tr.bassRhythm.includes(inBar)) {
+      const octUp = (intensity >= 3 || isBoss) && tr.bassOctaveSteps && tr.bassOctaveSteps.includes(inBar) ? 1 : 0;
+      const bf = degreeToFreq(tr.rootKey, tr.scale, chordDeg, 2 + octUp);
+      const durMult = tr.bassRhythm.length >= 14 ? 0.92 : (inBar % 4 === 0 ? 1.9 : 1.3);
+      this._playBass(this.bassBus, bf, time, stepDur * durMult, isBoss ? 0.34 : 0.30, tr.bassStyle, stepDur);
     }
 
-    // SIDECHAINED PADS (Layer 3+, or always on Boss / Drop accent)
-    if (inBar === 0 && (intensity >= 3 || isBoss || isDropAccent) && this.isLayerActive('pads')) {
+    // SIDECHAINED PADS (Layer 3+, Boss, or Drop accent)
+    if (inBar === 0 && (intensity >= 3 || isBoss || isDropAccent)) {
       this._playPadChord(
-        this.sidechainBus,
-        root,
-        scale,
+        this.padBus,
+        tr.rootKey,
+        tr.scale,
         chordDeg,
         time,
         stepDur * 15.6,
         isBoss ? 0.21 : 0.17,
-        isBoss ? 1900 : 1600
+        isBoss ? 1900 : 1650,
+        synth.padStyle
       );
     }
 
-    // GRITTY LEAD (Always on in combat/boss)
-    const lDeg = pat.lead[step];
-    if (lDeg !== null && lDeg !== undefined && this.isLayerActive('lead')) {
-      const lf = degreeToFreq(root, scale, lDeg, 4);
+    // LEAD (+ Twin-Lead Harmony on Layer 4 or Major Boss!)
+    const lDeg = tr.lead[step];
+    if (lDeg !== null && lDeg !== undefined) {
+      const lf = degreeToFreq(tr.rootKey, tr.scale, lDeg, 4);
       this._playLeadVoice(
-        this.dryBus,
+        this.leadBus,
         lf,
         time,
-        stepDur * 1.65,
-        isBoss ? 0.21 : 0.19,
-        this.params.leadWaveform || 'sawtooth',
-        isBoss ? 3800 : 3200
+        stepDur * 1.7,
+        isBoss ? 0.20 : 0.18,
+        tr.leadWave,
+        isBoss ? 4000 : 3400,
+        synth.leadVibratoHz,
+        synth.leadVibratoCents
       );
+      if ((intensity >= 4 || (isBoss && this.bossMajor)) && tr.harmonyOffset) {
+        const hf = degreeToFreq(tr.rootKey, tr.scale, lDeg - tr.harmonyOffset, 4);
+        this._playLeadVoice(this.leadBus, hf, time, stepDur * 1.6, 0.085, tr.leadWave, 2800);
+      }
     }
 
     // ARPEGGIO (Layer 2+ or Boss)
-    if ((intensity >= 2 || isBoss) && this.isLayerActive('arp')) {
-      const arpSeq = ARP_PATTERNS[this.params.arpPattern] || ARP_PATTERNS.gothic;
-      const rate = this.params.arpRate || '1/16';
-      if (rate === '1/8') {
-        if (step % 2 === 0) {
-          const deg = chordDeg + arpSeq[(step / 2) % arpSeq.length];
-          const af = degreeToFreq(root, scale, deg, 4);
-          this._playLeadVoice(this.dryBus, af, time, stepDur * 1.4, 0.10, 'pulse12', 2900);
-        }
-      } else if (rate === '1/16t') {
-        // Rapid 3-note triplet burst every 2 sixteenth steps
-        if (step % 2 === 0) {
-          const subDur = (stepDur * 2) / 3;
-          for (let k = 0; k < 3; k++) {
-            const deg = chordDeg + arpSeq[(step + k) % arpSeq.length];
-            const af = degreeToFreq(root, scale, deg, 4);
-            this._playLeadVoice(this.dryBus, af, time + k * subDur, subDur * 0.78, 0.085, 'pulse12', 3000);
-          }
-        }
-      } else {
-        const deg = chordDeg + arpSeq[step % arpSeq.length];
-        const af = degreeToFreq(root, scale, deg, 4);
-        this._playLeadVoice(this.dryBus, af, time, stepDur * 0.72, 0.095, 'pulse12', 2800);
-      }
+    if (intensity >= 2 || isBoss) {
+      const arpSeq = tr.arpPattern || [0, 2, 4, 7];
+      const deg = chordDeg + arpSeq[step % arpSeq.length];
+      const af = degreeToFreq(tr.rootKey, tr.scale, deg, 4);
+      this._playLeadVoice(this.leadBus, af, time, stepDur * 0.72, 0.085, tr.arpWave || 'pulse12', 2900);
     }
   }
 
   _triggerSidechain(time, releaseSec) {
     if (!this.sidechainBus) return;
-    const amt = clamp(Number(this.params.sidechainAmount) || 0, 0, 1);
+    const amt = clamp(Number(this.pack.synth.sidechainAmount) || 0, 0, 1);
     if (amt <= 0.01) return;
-    const duckTo = Math.max(0.06, 1.0 - amt * 0.88);
+    const duckTo = Math.max(0.08, 1.0 - amt * 0.86);
     const g = this.sidechainBus.gain;
     g.cancelScheduledValues(time);
     g.setValueAtTime(1.0, time);
@@ -993,7 +819,7 @@ export class MusicEngine {
   }
 
   // ==========================================================================
-  // STINGERS
+  // STINGERS (Pack-Specific Wave Clear & Emotional Game Over)
   // ==========================================================================
 
   playWaveClearStinger(isMilestone = false, atTime = null) {
@@ -1004,28 +830,26 @@ export class MusicEngine {
     const ctx = this.ctx;
     if (!ctx || !this.stingerGain) return;
     const t0 = atTime !== null ? atTime : ctx.currentTime + 0.02;
-    const root = this.params.rootKey || 'D';
-    const scale = this.params.scale || 'harmonicMinor';
+    const st = this.pack.stingers.waveClear;
 
-    const duckDur = isMilestone ? 1.2 : 0.8;
+    const duckDur = isMilestone ? 1.25 : 0.85;
     if (atTime === null) this._stingerDuckUntil = t0 + duckDur;
     if (this.lowHpGain) {
       const base = this._effectiveDuckGain();
       this.lowHpGain.gain.cancelScheduledValues(t0);
       this.lowHpGain.gain.setValueAtTime(base, t0);
-      this.lowHpGain.gain.linearRampToValueAtTime(base * 0.35, t0 + 0.05);
-      this.lowHpGain.gain.setValueAtTime(base * 0.35, t0 + duckDur - 0.25);
+      this.lowHpGain.gain.linearRampToValueAtTime(base * 0.34, t0 + 0.05);
+      this.lowHpGain.gain.setValueAtTime(base * 0.34, t0 + duckDur - 0.25);
       this.lowHpGain.gain.linearRampToValueAtTime(base, t0 + duckDur);
     }
 
-    const seq = isMilestone
-      ? [[0, 0.0, 0.12], [2, 0.10, 0.12], [4, 0.20, 0.14], [6, 0.32, 0.14], [7, 0.44, 0.65]]
-      : [[0, 0.0, 0.12], [4, 0.10, 0.13], [7, 0.22, 0.45]];
-
-    for (const [deg, off, dur] of seq) {
-      this._playLeadVoice(this.stingerGain, degreeToFreq(root, scale, deg, 4), t0 + off, dur, 0.22, 'sawtooth', 3600);
+    const seq = isMilestone ? st.milestoneNotes : st.notes;
+    const wave = this.pack.tracks.combat.leadWave || 'sawtooth';
+    for (const [deg, oct, off, dur] of seq) {
+      this._playLeadVoice(this.stingerGain, degreeToFreq(st.rootKey, st.scale, deg, oct), t0 + off, dur, 0.20, wave, 3600);
     }
-    this._playPadChord(this.stingerGain, root, scale, 0, t0 + (isMilestone ? 0.42 : 0.20), isMilestone ? 0.78 : 0.50, 0.20, 2200);
+    const last = seq[seq.length - 1];
+    this._playPadChord(this.stingerGain, st.rootKey, st.scale, st.chordDeg, t0 + last[2], last[3] + 0.15, 0.19, 2200, this.pack.synth.padStyle);
   }
 
   playGameOverStinger(atTime = null) {
@@ -1041,17 +865,23 @@ export class MusicEngine {
     const ctx = this.ctx;
     if (!ctx || !this.stingerGain) return;
     const t0 = atTime !== null ? atTime : ctx.currentTime + 0.04;
-    const root = this.params.rootKey || 'D';
-    const scale = this.params.scale || 'harmonicMinor';
+    const st = this.pack.stingers.gameOver;
+    const synth = this.pack.synth;
 
-    // Dark descending synth power-down + solemn minor cadence
-    const seq = [[4, 0.0, 0.38], [3, 0.36, 0.38], [2, 0.72, 0.42], [1, 1.12, 0.44], [0, 1.56, 1.65]];
-    for (const [deg, off, dur] of seq) {
-      this._playLeadVoice(this.stingerGain, degreeToFreq(root, scale, deg, 4), t0 + off, dur, 0.20, 'pulse25', 1650);
+    for (const [deg, oct, off, dur] of st.notes) {
+      const f = degreeToFreq(st.rootKey, st.scale, deg, oct);
+      this._playLeadVoice(this.stingerGain, f, t0 + off, dur, 0.19, 'pulse25', 1750, synth.leadVibratoHz || 4.8, 8);
     }
-    this._playBass(this.stingerGain, degreeToFreq(root, scale, 0, 2), t0, 1.5, 0.26, 'reese', 0.1);
-    this._playBass(this.stingerGain, degreeToFreq(root, scale, 0, 1), t0 + 1.56, 2.0, 0.30, 'reese', 0.1);
-    this._playPadChord(this.stingerGain, root, scale, 0, t0 + 1.54, 2.2, 0.22, 900);
+    for (const [deg, oct, off, dur] of st.bassNotes) {
+      const f = degreeToFreq(st.rootKey, st.scale, deg, oct);
+      this._playBass(this.stingerGain, f, t0 + off, dur, 0.26, 'reese', 0.1);
+    }
+    const last = st.notes[st.notes.length - 1];
+    this._playPadChord(this.stingerGain, st.rootKey, st.scale, st.padChord, t0 + last[2], last[3] + 0.35, 0.22, 1050, synth.padStyle);
+    if (st.bell) {
+      this._playBell(this.stingerGain, degreeToFreq(st.rootKey, st.scale, 0, 4), t0, 1.6, 0.13);
+      this._playBell(this.stingerGain, degreeToFreq(st.rootKey, st.scale, 0, 3), t0 + last[2], 2.2, 0.16);
+    }
   }
 
   // ==========================================================================
@@ -1063,7 +893,7 @@ export class MusicEngine {
     const osc = ctx.createOscillator();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(startHz, time);
-    osc.frequency.exponentialRampToValueAtTime(44, time + 0.075);
+    osc.frequency.exponentialRampToValueAtTime(43, time + 0.072);
 
     const g = ctx.createGain();
     g.gain.setValueAtTime(amp, time);
@@ -1073,57 +903,93 @@ export class MusicEngine {
     osc.start(time);
     osc.stop(time + 0.15);
 
-    // Punchy click transient
     const click = ctx.createOscillator();
     click.type = 'triangle';
-    click.frequency.setValueAtTime(900, time);
-    click.frequency.exponentialRampToValueAtTime(160, time + 0.015);
+    click.frequency.setValueAtTime(1050, time);
+    click.frequency.exponentialRampToValueAtTime(170, time + 0.014);
     const cg = ctx.createGain();
-    cg.gain.setValueAtTime(amp * 0.42, time);
+    cg.gain.setValueAtTime(amp * 0.40, time);
     cg.gain.exponentialRampToValueAtTime(0.0001, time + 0.018);
     click.connect(cg).connect(dest);
     click.start(time);
     click.stop(time + 0.022);
   }
 
-  _playSnareClap(dest, time, amp = 0.24, cutoff = 2100) {
+  _playSnare(dest, time, amp = 0.24, style = 'edm-clap') {
     const ctx = this.ctx;
-    // Layered clap + snare noise
-    for (const off of [0, 0.011]) {
+    // 1. Punchy tone body
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    const startHz = style === 'chip-snare' ? 240 : style === 'gated-80s' ? 185 : 210;
+    const endHz = style === 'chip-snare' ? 130 : style === 'gated-80s' ? 92 : 108;
+    osc.frequency.setValueAtTime(startHz, time);
+    osc.frequency.exponentialRampToValueAtTime(endHz, time + 0.05);
+    const bg = ctx.createGain();
+    bg.gain.setValueAtTime(amp * 0.62, time);
+    bg.gain.exponentialRampToValueAtTime(0.0001, time + 0.065);
+    osc.connect(bg).connect(dest);
+    osc.start(time);
+    osc.stop(time + 0.072);
+
+    // 2. Layered noise / clap / gated tail
+    if (style === 'gated-80s') {
+      // Classic 80s darksynth gated snare (flat loud tail that gates shut sharply at 165ms)
       const src = ctx.createBufferSource();
       src.buffer = this.snareNoiseBuf;
       const filt = ctx.createBiquadFilter();
       filt.type = 'bandpass';
-      filt.frequency.setValueAtTime(cutoff, time + off);
-      filt.Q.value = 0.9;
+      filt.frequency.setValueAtTime(1550, time);
+      filt.Q.value = 0.65;
       const g = ctx.createGain();
-      g.gain.setValueAtTime(amp * (off === 0 ? 0.85 : 0.65), time + off);
-      g.gain.exponentialRampToValueAtTime(0.0001, time + off + 0.12);
+      g.gain.setValueAtTime(amp * 0.85, time);
+      g.gain.setValueAtTime(amp * 0.55, time + 0.13);
+      g.gain.exponentialRampToValueAtTime(0.0001, time + 0.175);
       src.connect(filt).connect(g).connect(dest);
-      src.start(time + off);
-      src.stop(time + off + 0.13);
+      src.start(time);
+      src.stop(time + 0.19);
+    } else if (style === 'chip-snare') {
+      const src = ctx.createBufferSource();
+      src.buffer = this.snareNoiseBuf;
+      const filt = ctx.createBiquadFilter();
+      filt.type = 'highpass';
+      filt.frequency.setValueAtTime(1400, time);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(amp * 0.80, time);
+      g.gain.exponentialRampToValueAtTime(0.0001, time + 0.095);
+      src.connect(filt).connect(g).connect(dest);
+      src.start(time);
+      src.stop(time + 0.105);
+    } else {
+      // Layered EDM snare crack + multi-tap clap burst
+      for (const [off, level, hz, dur] of [
+        [0.0, 0.82, 2300, 0.115],
+        [0.010, 0.52, 1750, 0.095],
+        [0.021, 0.44, 2900, 0.085]
+      ]) {
+        const src = ctx.createBufferSource();
+        src.buffer = this.snareNoiseBuf;
+        const filt = ctx.createBiquadFilter();
+        filt.type = 'bandpass';
+        filt.frequency.setValueAtTime(hz, time + off);
+        filt.Q.value = 0.95;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(amp * level, time + off);
+        g.gain.exponentialRampToValueAtTime(0.0001, time + off + dur);
+        src.connect(filt).connect(g).connect(dest);
+        src.start(time + off);
+        src.stop(time + off + dur + 0.01);
+      }
     }
-    // Snappy drum body
-    const osc = ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(210, time);
-    osc.frequency.exponentialRampToValueAtTime(115, time + 0.045);
-    const bg = ctx.createGain();
-    bg.gain.setValueAtTime(amp * 0.55, time);
-    bg.gain.exponentialRampToValueAtTime(0.0001, time + 0.055);
-    osc.connect(bg).connect(dest);
-    osc.start(time);
-    osc.stop(time + 0.06);
   }
 
-  _playHat(dest, time, amp = 0.06, open = false) {
+  _playHat(dest, time, amp = 0.055, open = false) {
     const ctx = this.ctx;
     const src = ctx.createBufferSource();
     src.buffer = this.hatNoiseBuf;
     const filt = ctx.createBiquadFilter();
     filt.type = 'highpass';
-    filt.frequency.setValueAtTime(7200, time);
-    const dur = open ? 0.11 : 0.032;
+    filt.frequency.setValueAtTime(7400, time);
+    const dur = open ? 0.11 : 0.030;
     const g = ctx.createGain();
     g.gain.setValueAtTime(amp, time);
     g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
@@ -1132,30 +998,42 @@ export class MusicEngine {
     src.stop(time + dur + 0.01);
   }
 
+  _playCrash(dest, time, amp = 0.12) {
+    const ctx = this.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = this.snareNoiseBuf;
+    const filt = ctx.createBiquadFilter();
+    filt.type = 'highpass';
+    filt.frequency.setValueAtTime(4200, time);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(amp, time);
+    g.gain.exponentialRampToValueAtTime(0.0001, time + 0.30);
+    src.connect(filt).connect(g).connect(dest);
+    src.start(time);
+    src.stop(time + 0.32);
+  }
+
   _playBass(dest, freq, time, dur, amp, style = 'reese', stepDur = 0.1) {
     if (!freq || freq <= 0) return;
     const ctx = this.ctx;
-
     const filt = ctx.createBiquadFilter();
     filt.type = 'lowpass';
 
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, time);
-    g.gain.linearRampToValueAtTime(amp, time + 0.006);
-    g.gain.setValueAtTime(amp * 0.85, time + Math.max(0.015, dur * 0.72));
+    g.gain.linearRampToValueAtTime(amp, time + 0.005);
+    g.gain.setValueAtTime(amp * 0.85, time + Math.max(0.014, dur * 0.72));
     g.gain.exponentialRampToValueAtTime(0.0001, time + dur + 0.02);
-
     filt.connect(g).connect(dest);
 
     if (style === 'wobble') {
-      filt.Q.value = 5.2;
-      filt.frequency.setValueAtTime(280, time);
-      // Wobble LFO synced to tempo
+      filt.Q.value = 4.6;
+      filt.frequency.setValueAtTime(290, time);
       const lfo = ctx.createOscillator();
       lfo.type = 'sine';
       lfo.frequency.setValueAtTime(1 / Math.max(0.06, stepDur * 2), time);
       const lfoGain = ctx.createGain();
-      lfoGain.gain.setValueAtTime(620, time);
+      lfoGain.gain.setValueAtTime(580, time);
       lfo.connect(lfoGain).connect(filt.frequency);
       lfo.start(time);
       lfo.stop(time + dur + 0.03);
@@ -1167,9 +1045,9 @@ export class MusicEngine {
       osc.start(time);
       osc.stop(time + dur + 0.03);
     } else if (style === 'pluck') {
-      filt.Q.value = 2.6;
-      filt.frequency.setValueAtTime(2100, time);
-      filt.frequency.exponentialRampToValueAtTime(190, time + Math.min(0.11, dur * 0.8));
+      filt.Q.value = 2.4;
+      filt.frequency.setValueAtTime(2200, time);
+      filt.frequency.exponentialRampToValueAtTime(210, time + Math.min(0.095, dur * 0.85));
 
       const osc = ctx.createOscillator();
       osc.type = 'sawtooth';
@@ -1177,17 +1055,42 @@ export class MusicEngine {
       osc.connect(filt);
       osc.start(time);
       osc.stop(time + dur + 0.03);
+
+      const sub = ctx.createOscillator();
+      sub.type = 'triangle';
+      sub.frequency.setValueAtTime(freq, time);
+      const sg = ctx.createGain();
+      sg.gain.value = 0.42;
+      sub.connect(sg).connect(g);
+      sub.start(time);
+      sub.stop(time + dur + 0.03);
+    } else if (style === 'power-chord') {
+      // Palm-muted chugging 8-bit metal power-chord fifths!
+      filt.Q.value = 1.8;
+      filt.frequency.setValueAtTime(1750, time);
+      filt.frequency.exponentialRampToValueAtTime(420, time + Math.min(0.09, dur * 0.8));
+
+      for (const [ratio, level] of [[1.0, 0.58], [1.498, 0.42]]) {
+        const osc = ctx.createOscillator();
+        osc.setPeriodicWave(this.waves.pulse25);
+        osc.frequency.setValueAtTime(freq * ratio, time);
+        const og = ctx.createGain();
+        og.gain.value = level;
+        osc.connect(og).connect(filt);
+        osc.start(time);
+        osc.stop(time + dur + 0.03);
+      }
     } else {
-      // Reese: detuned dual sawtooth + clean sub triangle
-      filt.Q.value = 1.6;
-      filt.frequency.setValueAtTime(640, time);
-      for (const dt of [-11, 11]) {
+      // Reese: detuned dual saw + clean triangle sub
+      filt.Q.value = 1.5;
+      filt.frequency.setValueAtTime(660, time);
+      for (const dt of [-10, 10]) {
         const osc = ctx.createOscillator();
         osc.type = 'sawtooth';
         osc.frequency.setValueAtTime(freq, time);
         osc.detune.setValueAtTime(dt, time);
         const og = ctx.createGain();
-        og.gain.value = 0.45;
+        og.gain.value = 0.42;
         osc.connect(og).connect(filt);
         osc.start(time);
         osc.stop(time + dur + 0.03);
@@ -1196,14 +1099,14 @@ export class MusicEngine {
       sub.type = 'triangle';
       sub.frequency.setValueAtTime(freq, time);
       const sg = ctx.createGain();
-      sg.gain.value = 0.45;
+      sg.gain.value = 0.48;
       sub.connect(sg).connect(g);
       sub.start(time);
       sub.stop(time + dur + 0.03);
     }
   }
 
-  _playLeadVoice(dest, freq, time, dur, amp, waveform = 'sawtooth', cutoff = 3200) {
+  _playLeadVoice(dest, freq, time, dur, amp, waveform = 'sawtooth', cutoff = 3400, vibHz = 0, vibCents = 0) {
     if (!freq || freq <= 0) return;
     const ctx = this.ctx;
     const osc = ctx.createOscillator();
@@ -1214,10 +1117,22 @@ export class MusicEngine {
     }
     osc.frequency.setValueAtTime(freq, time);
 
+    if (vibHz > 0 && vibCents > 0 && dur > 0.14) {
+      const vib = ctx.createOscillator();
+      vib.type = 'sine';
+      vib.frequency.setValueAtTime(vibHz, time);
+      const vg = ctx.createGain();
+      vg.gain.setValueAtTime(0, time);
+      vg.gain.linearRampToValueAtTime(vibCents, time + Math.min(0.12, dur * 0.4));
+      vib.connect(vg).connect(osc.detune);
+      vib.start(time);
+      vib.stop(time + dur + 0.03);
+    }
+
     const filt = ctx.createBiquadFilter();
     filt.type = 'lowpass';
     filt.frequency.setValueAtTime(cutoff, time);
-    filt.Q.value = 1.1;
+    filt.Q.value = 1.0;
 
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, time);
@@ -1230,27 +1145,25 @@ export class MusicEngine {
     osc.stop(time + dur + 0.03);
   }
 
-  _playPadChord(dest, root, scale, chordDeg, time, dur, amp = 0.17, cutoff = 1500) {
+  _playPadChord(dest, root, scale, chordDeg, time, dur, amp = 0.18, cutoff = 1600, padStyle = 'supersaw') {
     const ctx = this.ctx;
     const filt = ctx.createBiquadFilter();
     filt.type = 'lowpass';
     filt.frequency.setValueAtTime(cutoff, time);
-    filt.Q.value = 0.8;
+    filt.Q.value = 0.7;
 
     const g = ctx.createGain();
     const atk = Math.min(0.16, dur * 0.2);
     const rel = Math.min(0.28, dur * 0.3);
     g.gain.setValueAtTime(0.0001, time);
     g.gain.linearRampToValueAtTime(amp, time + atk);
-    g.gain.setValueAtTime(amp * 0.82, time + Math.max(atk, dur - rel));
+    g.gain.setValueAtTime(amp * 0.84, time + Math.max(atk, dur - rel));
     g.gain.exponentialRampToValueAtTime(0.0001, time + dur + 0.04);
-
     filt.connect(g).connect(dest);
 
     const degrees = [chordDeg, chordDeg + 2, chordDeg + 4];
-    const per = 1 / (degrees.length * 1.4);
     const mix = ctx.createGain();
-    mix.gain.value = per;
+    mix.gain.value = 1 / (degrees.length * 1.45);
     mix.connect(filt);
 
     for (let i = 0; i < degrees.length; i++) {
@@ -1258,7 +1171,9 @@ export class MusicEngine {
       if (!f) continue;
       for (const dt of (i === 0 ? [-7, 7] : [i === 1 ? 5 : -5])) {
         const osc = ctx.createOscillator();
-        osc.type = 'sawtooth';
+        if (padStyle === 'choir-organ') osc.setPeriodicWave(this.waves.organ);
+        else if (padStyle === 'pulse-pad') osc.setPeriodicWave(this.waves.pulse25);
+        else osc.type = 'sawtooth';
         osc.frequency.setValueAtTime(f, time);
         osc.detune.setValueAtTime(dt, time);
         osc.connect(mix);
@@ -1268,7 +1183,27 @@ export class MusicEngine {
     }
   }
 
-  _playRiserSweep(dest, time, dur, amp = 0.22) {
+  _playBell(dest, freq, time, dur, amp) {
+    if (!freq) return;
+    const ctx = this.ctx;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, time);
+    g.gain.linearRampToValueAtTime(amp, time + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+    g.connect(dest);
+    for (const [ratio, level] of [[1.0, 0.72], [2.756, 0.28]]) {
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq * ratio, time);
+      const vg = ctx.createGain();
+      vg.gain.value = level;
+      osc.connect(vg).connect(g);
+      osc.start(time);
+      osc.stop(time + dur + 0.03);
+    }
+  }
+
+  _playRiserSweep(dest, time, dur, amp = 0.22, startHz = 320, endHz = 5200) {
     const ctx = this.ctx;
     const src = ctx.createBufferSource();
     src.buffer = this.riserNoiseBuf;
@@ -1276,9 +1211,9 @@ export class MusicEngine {
 
     const filt = ctx.createBiquadFilter();
     filt.type = 'bandpass';
-    filt.Q.value = 2.4;
-    filt.frequency.setValueAtTime(320, time);
-    filt.frequency.exponentialRampToValueAtTime(5200, time + dur);
+    filt.Q.value = 2.3;
+    filt.frequency.setValueAtTime(startHz, time);
+    filt.frequency.exponentialRampToValueAtTime(endHz, time + dur);
 
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, time);
@@ -1292,34 +1227,22 @@ export class MusicEngine {
 
   _playDropImpact(dest, time) {
     const ctx = this.ctx;
-    // Sub boom + bright crash noise
     const sub = ctx.createOscillator();
     sub.type = 'sine';
-    sub.frequency.setValueAtTime(110, time);
-    sub.frequency.exponentialRampToValueAtTime(34, time + 0.35);
+    sub.frequency.setValueAtTime(112, time);
+    sub.frequency.exponentialRampToValueAtTime(34, time + 0.34);
     const sg = ctx.createGain();
     sg.gain.setValueAtTime(0.42, time);
-    sg.gain.exponentialRampToValueAtTime(0.0001, time + 0.42);
+    sg.gain.exponentialRampToValueAtTime(0.0001, time + 0.40);
     sub.connect(sg).connect(dest);
     sub.start(time);
-    sub.stop(time + 0.45);
+    sub.stop(time + 0.44);
 
-    const src = ctx.createBufferSource();
-    src.buffer = this.snareNoiseBuf;
-    const filt = ctx.createBiquadFilter();
-    filt.type = 'highpass';
-    filt.frequency.setValueAtTime(3400, time);
-    const ng = ctx.createGain();
-    ng.gain.setValueAtTime(0.18, time);
-    ng.gain.exponentialRampToValueAtTime(0.0001, time + 0.26);
-    src.connect(filt).connect(ng).connect(dest);
-    src.start(time);
-    src.stop(time + 0.28);
+    this._playCrash(dest, time, 0.16);
   }
 
   _playHeartbeat(dest, time, amp = 0.20) {
     const ctx = this.ctx;
-    // Subtle lub-dub double thump
     for (const [off, level, hz] of [[0, amp, 72], [0.16, amp * 0.68, 60]]) {
       const osc = ctx.createOscillator();
       osc.type = 'sine';
@@ -1336,10 +1259,10 @@ export class MusicEngine {
   }
 
   // ==========================================================================
-  // OFFLINE TIMELINE RENDERER (for deterministic preview MP3 capture)
+  // OFFLINE TIMELINE RENDERER (for per-pack MP3 previews)
   // ==========================================================================
 
-  renderOfflineTimeline(offlineCtx, segments, volume = 0.85) {
+  renderOfflineTimeline(offlineCtx, segments, volume = 0.88) {
     this.volume = clamp(volume, 0, 1);
     this.muted = false;
     this.paused = false;
@@ -1348,7 +1271,7 @@ export class MusicEngine {
     this._initGraph(offlineCtx);
     this.musicGain.gain.setValueAtTime(this._effectiveMasterGain(), 0);
     this.lowHpGain.gain.setValueAtTime(1.0, 0);
-    this.lowHpFilter.frequency.setValueAtTime(this.params.filterCutoff, 0);
+    this.lowHpFilter.frequency.setValueAtTime(this.pack.synth.filterCutoff, 0);
 
     for (const seg of segments) {
       if (seg.stinger === 'waveClear') {
@@ -1364,47 +1287,44 @@ export class MusicEngine {
         continue;
       }
 
-      if (seg.params) this.setParams(seg.params);
       if (typeof seg.bossMajor === 'boolean') this.bossMajor = seg.bossMajor;
-      if (seg.dropImpact) this._playDropImpact(this.dryBus, seg.start);
+      if (seg.dropImpact) this._playDropImpact(this.drumBus, seg.start);
       if (seg.riser) {
+        const ent = this.pack.tracks.entering;
         this._buildTotalSteps = Math.max(8, Math.round((seg.end - seg.start) / (60 / this._currentBpm(seg.track) / 4)));
         this._buildStepsRemaining = this._buildTotalSteps;
-        this._playRiserSweep(this.dryBus, seg.start, seg.end - seg.start, 0.25);
+        this._playRiserSweep(this.drumBus, seg.start, seg.end - seg.start, 0.24, ent.riserStartHz, ent.riserEndHz);
       } else {
         this._buildStepsRemaining = 0;
       }
 
-      // Low-HP muffle automation curve for previewing low health
       if (seg.hpKeyframes) {
         for (const [t, hp] of seg.hpKeyframes) {
-          const c = computeLowHealthAudioCurve(hp, this.params.lowHpThreshold, this.params.lowHpMinCutoff, this.params.lowHpMinGain);
-          const cutoff = Math.min(this.params.filterCutoff, c.cutoff);
+          const c = computeLowHealthAudioCurve(hp);
+          const cutoff = Math.min(this.pack.synth.filterCutoff, c.cutoff);
           this.lowHpFilter.frequency.linearRampToValueAtTime(cutoff, t);
           this.lowHpGain.gain.linearRampToValueAtTime(c.gain, t);
         }
-        // Schedule faint heartbeat during critical HP window
         if (seg.heartbeatWindow) {
           let ht = seg.heartbeatWindow[0];
           while (ht < seg.heartbeatWindow[1]) {
-            this._playHeartbeat(this.heartbeatGain, ht, 0.19);
+            this._playHeartbeat(this.heartbeatGain, ht, 0.20);
             ht += 0.72;
           }
         }
       }
 
+      const tr = this.pack.tracks[seg.track] || this.pack.tracks.combat;
+      const totalSteps = (tr.bars || 16) * 16;
       const bpm = this._currentBpm(seg.track);
       const stepDur = 60 / bpm / 4;
       let t = seg.start;
       let step = seg.startStep || 0;
       while (t < seg.end - 0.004) {
-        if (typeof seg.intensityAt === 'function') {
-          this.params.intensity = seg.intensityAt(t);
-        } else if (typeof seg.intensity === 'number') {
-          this.params.intensity = seg.intensity;
-        }
-        const swingOffset = (step % 2 === 1) ? stepDur * clamp(this.params.swing || 0, 0, 0.45) : 0;
-        this._scheduleStep(seg.track, step % 128, t + swingOffset, stepDur);
+        if (typeof seg.intensityAt === 'function') this.intensity = seg.intensityAt(t);
+        else if (typeof seg.intensity === 'number') this.intensity = seg.intensity;
+        const swingOffset = (step % 2 === 1) ? stepDur * clamp(this.pack.synth.swing || 0, 0, 0.4) : 0;
+        this._scheduleStep(seg.track, step % totalSteps, t + swingOffset, stepDur);
         t += stepDur;
         step++;
       }

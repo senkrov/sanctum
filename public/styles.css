@@ -5422,3 +5422,60 @@ body.touch-device .desktop-keyboard-hint {
     margin-bottom: 10px;
   }
 }
+
+/* Soundtrack selector — carved text-option style */
+#settings-screen .settings-soundtrack-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(8px * var(--ui-scale));
+  width: 100%;
+  padding-top: calc(4px * var(--ui-scale));
+}
+#settings-screen .settings-choice-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(10px * var(--ui-scale));
+  width: 100%;
+}
+#settings-screen .settings-choice-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid var(--border-iron);
+  padding: calc(5px * var(--ui-scale)) 2px calc(6px * var(--ui-scale));
+  font-family: var(--font-px);
+  font-size: clamp(9px, calc(10.5px * var(--ui-scale)), 14px);
+  letter-spacing: 0.8px;
+  color: var(--muted);
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease;
+}
+#settings-screen .settings-choice-btn:hover {
+  color: var(--bone);
+  border-bottom-color: var(--bone);
+}
+#settings-screen .settings-choice-btn.is-on {
+  color: var(--crimson-hi);
+  border-bottom-color: var(--crimson-hi);
+  text-shadow: 0 0 8px rgba(242, 32, 56, 0.35);
+}
+#settings-screen .settings-choice-btn:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 3px;
+}
+@media (max-height: 440px) {
+  #settings-screen .settings-soundtrack-row {
+    gap: 5px;
+    padding-top: 2px;
+  }
+  #settings-screen .settings-choice-group {
+    gap: 8px;
+  }
+  #settings-screen .settings-choice-btn {
+    padding: 3px 2px 4px;
+    font-size: 9px;
+  }
+}
