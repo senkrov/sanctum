@@ -626,6 +626,15 @@ export class SoundEngine {
     });
   }
 
+  /** Dull, short thud for a whiffed parry (window closed without catching anything). */
+  parryWhiff(atTime = null) {
+    const ctx = this.ensure();
+    if (!ctx || !this._canPlay('parryWhiff', 0.12, atTime)) return;
+    this._log('parryWhiff');
+    const t0 = this._time(atTime);
+    this._tone(this.out, { t0, dur: 0.07, f0: 210, f1: 120, amp: 0.07, wave: 'triangle', cat: 'shield', catCap: 2 });
+  }
+
   shieldDeflect(atTime = null) {
     const ctx = this.ensure();
     if (!ctx || !this._canPlay('shieldDeflect', 0.05, atTime)) return;

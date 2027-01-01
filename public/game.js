@@ -3197,6 +3197,11 @@ import {
       shieldRepressCooldown: 0,
       shieldHitFlash: 0,
       parryDeflectGrace: 0,
+      parryAttemptOpen: false,
+      parryRecovery: 0,
+      parryFlash: 0,
+      parryOpenedAt: -1,
+      parryAllowBonus: 0,
       animTime: 0,
       afterImageTick: 0
     };
@@ -4471,7 +4476,14 @@ import {
         peer.attackState = 'none';
         peer.shieldActive = true;
         peer.shieldHoldElapsed = 0;
-        peer.shieldPowerWindow = msg.power ? 0.13 : 0;
+        peer.shieldPowerWindow = 0;
+        peer.parryAttemptOpen = false;
+        if (msg.power && (peer.parryRecovery || 0) <= 0) {
+          // Guest pressed slightly earlier than the host sees it: credit RTT/2 (max 60ms).
+          openParryWindow(peer, net.isHost ? parryLagAllowance(peer) : 0, net.isHost ? parryPeerHalfRtt(peer) : 0);
+          if (net.isHost) markProjectilesAlreadyInsideGuard(peer);
+          if (net.isHost) resolvePendingParryHits(peer);
+        }
         if (typeof msg.endurance === 'number') peer.shieldEndurance = msg.endurance;
         sfx.parryStance();
         if (net.isHost && peer.shieldPowerWindow > 0) {
@@ -4483,6 +4495,7 @@ import {
       case 'shield_drop': {
         peer.shieldActive = false;
         peer.shieldPowerWindow = 0;
+        closeParryAttempt(peer, true);
         if (typeof msg.endurance === 'number') peer.shieldEndurance = msg.endurance;
         break;
       }
@@ -4656,7 +4669,10 @@ import {
           const proj = state.projectiles.find(
             (pr) => pr && !pr.dead && !pr.friendly && pr.netId === msg.projNetId
           );
-          if (proj && !proj.unblockable && proj.tier !== 'heavy') {
+          // Guest-local projectile claims are no longer trusted: the host alone resolves
+          // projectile outcomes (with lag compensation), so a claim can never add a reflect
+          // on top of a hit the host already applied.
+          if (proj && !proj.unblockable && proj.tier !== 'heavy' && parryWindowOpen(peer)) {
             proj.friendly = true;
             proj.deflected = true;
             proj.attacker = peer;
@@ -4808,6 +4824,18 @@ import {
           if (target === player) addShake(msg.heavy ? 3 : 1.5);
           spawnPixels(target.x, target.y - 6, msg.heavy ? 9 : 5, getShieldBubbleColor(target), 165);
         }
+        break;
+      }
+
+      case 'player_parry_undo': {
+        const target = findPlayerBySlotOrClientId(msg.targetSlot, msg.targetClientId);
+        if (!target) break;
+        if (typeof msg.hp === 'number' && msg.hp > target.hp) {
+          target.hp = msg.hp;
+          target.downed = false;
+        }
+        if (typeof msg.endurance === 'number') target.shieldEndurance = msg.endurance;
+        target.hurtFlash = 0;
         break;
       }
 
@@ -6997,6 +7025,57 @@ import {
     }
   }
 
+  // Perfect parry: timed press. Window is ~110ms (7 frames at 60fps) from the shield press.
+  const PARRY_WINDOW = 0.125;
+  // After a whiffed parry (window closed with nothing parried) no new parry for 300ms.
+  const PARRY_WHIFF_RECOVERY = 0.3;
+  // Co-op latency allowance for a guest's parry: RTT/2, capped at 60ms.
+  const PARRY_LAG_COMP_CAP = 0.06;
+
+  function parryPeerHalfRtt(pl) {
+    if (!net.active || !net.isHost || !pl || pl === player) return 0;
+    let ping = 0;
+    const roster = Array.isArray(net.roster) ? net.roster : [];
+    const m = roster.find(
+      (r) => r && ((pl.clientId && r.clientId === pl.clientId) || (typeof r.slot === 'number' && r.slot === pl.slot))
+    );
+    if (m && typeof m.pingMs === 'number') ping = m.pingMs;
+    return Math.max(0, ping / 2000);
+  }
+
+  function parryLagAllowance(pl) {
+    return Math.min(PARRY_LAG_COMP_CAP, parryPeerHalfRtt(pl));
+  }
+
+  // allowance = credited RTT/2 (capped). halfRtt = estimated one-way delay.
+  // The window is anchored at the estimated press moment on the host clock, and may run
+  // at most `allowance` past the normal end, so the host-side remainder is shortened when
+  // the message itself arrived late.
+  function openParryWindow(pl, allowance = 0, halfRtt = allowance) {
+    const remaining = Math.max(0, Math.min(PARRY_WINDOW, PARRY_WINDOW + allowance - halfRtt));
+    pl.shieldPowerWindow = remaining;
+    pl.parryAttemptOpen = remaining > 0;
+    pl.parryOpenedAt = state.time - halfRtt;
+    pl.parryAllowBonus = allowance;
+  }
+
+  function closeParryAttempt(pl, whiffed) {
+    if (!pl) return;
+    if (pl.parryAttemptOpen) {
+      pl.parryAttemptOpen = false;
+      if (whiffed) {
+        pl.parryRecovery = Math.max(pl.parryRecovery || 0, PARRY_WHIFF_RECOVERY);
+        if (pl === player && !pl.downed && pl.hp > 0) sfx.parryWhiff?.();
+      }
+    }
+  }
+
+  function tickParryTimers(pl, dt) {
+    if (!pl) return;
+    if (pl.parryRecovery > 0) pl.parryRecovery = Math.max(0, pl.parryRecovery - dt);
+    if (pl.parryFlash > 0) pl.parryFlash = Math.max(0, pl.parryFlash - dt);
+  }
+
   function getShieldBubbleRadius(pl = player) {
     const pct = clamp(pl.shieldEndurance / (pl.maxShieldEndurance || 100), 0, 1);
     return Math.round(lerp(13, 29, pct));
@@ -7045,9 +7124,11 @@ import {
     const hero = pl && typeof pl === 'object' && typeof pl.hp === 'number' ? pl : player;
     sfx.parry();
     state.parriesLanded++;
-    addHitstop(0.065);
+    addHitstop(0.05);
     addShake(4);
-    triggerChromaJolt(Math.atan2(sourceY - hero.y, sourceX - hero.x), 2, 0.065);
+    // Crisp pixel parry flash in the parrying player's slot color (no chroma split).
+    hero.parryFlash = 0.16;
+    hero.parryAttemptOpen = false;
 
     // Zero HP heal — Perfect Parry rewards Shield Endurance, Dash Stamina & Empowered 62-dmg Parry Wave!
     hero.shieldEndurance = Math.min(hero.maxShieldEndurance, hero.shieldEndurance + 24);
@@ -7055,7 +7136,8 @@ import {
 
     hero.empowered = true;
     hero._localEmpowerChangeAt = performance.now();
-    hero.parryDeflectGrace = 0.14;
+    // No post-parry grace: every projectile resolves on its own against the 110ms window.
+    hero.parryDeflectGrace = 0;
     hero.shieldRepressCooldown = 0;
     hero.iframes = Math.max(hero.iframes, 0.28);
 
@@ -7073,13 +7155,15 @@ import {
 
     const mx = (hero.x + sourceX) * 0.5;
     const my = (hero.y + sourceY) * 0.5;
-    spawnPixels(mx, my, 12, '#7df4ff', 215);
+    const parryCol = getPaletteForSlot(hero.slot ?? 0).color;
+    spawnPixels(mx, my, 12, parryCol, 215);
+    spawnPixels(mx, my, 6, '#fff6e0', 120);
     state.shockwaves.push({
       x: mx,
       y: my,
       r: 12,
       maxR: 96,
-      color: '#7df4ff',
+      color: parryCol,
       width: 2,
       life: 0.2,
       maxLife: 0.2,
@@ -7181,9 +7265,11 @@ import {
     }
 
     // 1. Smash Power-Shield Window (first 0.13s of pressing K): 0 endurance cost Perfect Parry!
-    if (canParry && ((targetPlayer.shieldActive && targetPlayer.shieldPowerWindow > 0) || targetPlayer.parryDeflectGrace > 0)) {
+    if (canParry && targetPlayer.shieldActive && targetPlayer.shieldPowerWindow > 0) {
       if (targetPlayer.parryDeflectGrace <= 0) {
+        targetPlayer.parryAttemptOpen = false;
         triggerPerfectParry(targetPlayer, srcX, srcY, attacker);
+        targetPlayer.parryDeflectGrace = 0;
       } else if (attacker && !attacker.isBoss) {
         attacker.aiState = 'stagger';
         attacker.staggerTimer = Math.max(attacker.staggerTimer || 0, attacker.parryStaggerDuration || 1.5);
@@ -7526,6 +7612,7 @@ import {
     hero.shieldHoldElapsed = 0;
     if (hero === player) sfx.shieldDown();
     hero.shieldPowerWindow = 0;
+    closeParryAttempt(hero, true);
     hero.shieldRegenDelay = Math.max(hero.shieldRegenDelay, 0.55);
     if (repress) {
       hero.shieldRepressCooldown = Math.max(hero.shieldRepressCooldown, 0.22);
@@ -7635,6 +7722,8 @@ import {
     // Allow 0-frame K Power-Shield parry out of ANY attack/charge/lunge, and after first 50ms of dash!
     if (player.dashTimer > (grantPowerShield ? 0.13 : 0)) return false;
     if (grantPowerShield && player.shieldRepressCooldown > 0) return false;
+    // Anti-mash: a whiffed parry locks out new parry windows briefly (holding guard is still fine).
+    if (grantPowerShield && (player.parryRecovery || 0) > 0) return tryActivateShield(false);
 
     const wasChargingIai = player.attackState === 'iaijutsu_charge';
     input.iaijutsuArmed = false;
@@ -7658,7 +7747,12 @@ import {
     }
     player.shieldActive = true;
     player.shieldHoldElapsed = 0;
-    player.shieldPowerWindow = grantPowerShield ? 0.13 : 0;
+    player.shieldPowerWindow = 0;
+    player.parryAttemptOpen = false;
+    if (grantPowerShield) {
+      openParryWindow(player, 0);
+      markProjectilesAlreadyInsideGuard(player);
+    }
     player.shieldRegenDelay = 0.6;
 
     sfx.parryStance();
@@ -7670,11 +7764,8 @@ import {
         endurance: round1(player.shieldEndurance)
       });
     }
-    if (player.shieldPowerWindow > 0) {
-      checkProjectileParry(player);
-      if (net.active && !net.isHost) {
-        checkPeerMeleeParry(player);
-      }
+    if (player.shieldPowerWindow > 0 && net.active && !net.isHost) {
+      checkPeerMeleeParry(player);
     }
     return true;
   }
@@ -7702,50 +7793,201 @@ import {
     }
   }
 
-  function checkProjectileParry(pl = player) {
-    if (!pl || pl.downed || pl.hp <= 0) return;
-    if (!((pl.shieldActive && pl.shieldPowerWindow > 0) || pl.parryDeflectGrace > 0)) return;
+  // Projectile parry/hit resolution happens exactly once, in the authoritative projectile
+  // loop (resolveEnemyProjectileVsPlayer). Kept as a no-op so older call sites stay harmless.
+  function checkProjectileParry(_pl = player) {}
+
+
+  // --------------------------------------------------------------------------
+  // Projectile vs player: exactly one outcome per projectile.
+  //   parry  -> reflected in the player's slot color, zero damage
+  //   guard  -> held shield bubble absorbs it for endurance (no reflect)
+  //   hit    -> damage
+  // --------------------------------------------------------------------------
+  // A shot already inside the guard radius when the shield comes up was not met by a timed
+  // press: it is guarded/hit normally instead of being parried late.
+  function markProjectilesAlreadyInsideGuard(pl) {
+    if (!pl) return;
     for (const p of state.projectiles) {
-      if (p.friendly || p.dead || p.unblockable || p.tier === 'heavy') continue;
-      if (Math.hypot(p.x - pl.x, p.y - pl.y) <= pl.radius + p.radius + 36) {
-        p.friendly = true;
-        p.deflected = true;
-        p.attacker = pl;
-        p.ownerSlot = pl.slot ?? 0;
-        p.homingRate = 0;
-        p._trail = [];
-        let targetAng = pl.aimAngle || 0;
-        if (p.owner && !p.owner.dead) {
-          targetAng = Math.atan2(p.owner.y - p.y, p.owner.x - p.x);
-        }
-        const spd = Math.max(540, Math.hypot(p.vx, p.vy) * 1.85);
-        p.vx = Math.cos(targetAng) * spd;
-        p.vy = Math.sin(targetAng) * spd;
-        p.damage = Math.round(p.damage * 3.0);
-        p.knockback = 185;
-        p.life = 2.0;
-
-        if (net.active && !net.isHost && pl === player) {
-          p._parryClaimedAt = performance.now();
-          net.sendCombatEvent('parry_claim', {
-            toHostOnly: true,
-            enemyId: null,
-            projNetId: p.netId || null,
-            x: round1(pl.x),
-            y: round1(pl.y)
-          });
-        }
-
-        if (pl.parryDeflectGrace <= 0) {
-          const nearOwner =
-            p.owner && !p.owner.dead && Math.hypot(p.owner.x - pl.x, p.owner.y - pl.y) <= 145
-              ? p.owner
-              : null;
-          triggerPerfectParry(pl, p.x, p.y, nearOwner);
-        } else {
-          spawnPixels(p.x, p.y, 5, getPaletteForSlot(pl.slot ?? 0).color, 150);
-        }
+      if (!p || p.dead || p.friendly) continue;
+      const pRad = p.radius || 9;
+      if (p._pendingHit && p._pendingHit.pl === pl) continue; // held for this press: still eligible
+      const d = Math.hypot(pl.x - p.x, pl.y - p.y);
+      if (d <= getShieldBubbleRadius(pl) + pRad * 0.72 || d <= pl.bulletRadius + pRad * 0.82) {
+        if (!(p._noParryFor instanceof Set)) p._noParryFor = new Set();
+        p._noParryFor.add(pl);
       }
+    }
+  }
+
+  function parryWindowOpen(pl) {
+    return Boolean(pl && pl.shieldActive && pl.shieldPowerWindow > 0);
+  }
+
+  function reflectProjectileFromParry(p, pl) {
+    p.friendly = true;
+    p.deflected = true;
+    p.attacker = pl;
+    p.ownerSlot = pl.slot ?? 0;
+    p.homingRate = 0;
+    p._trail = [];
+    p._pendingHit = null;
+    p._resolvedBy = pl;
+    let targetAng = pl.aimAngle || Math.atan2(-(p.vy || 0), -(p.vx || 0));
+    if (p.owner && !p.owner.dead) {
+      targetAng = Math.atan2(p.owner.y - p.y, p.owner.x - p.x);
+    }
+    const spd = Math.max(540, Math.hypot(p.vx, p.vy) * 1.85);
+    p.vx = Math.cos(targetAng) * spd;
+    p.vy = Math.sin(targetAng) * spd;
+    p.angle = targetAng;
+    if (!p._parryBoosted) {
+      p._parryBoosted = true;
+      p.damage = Math.round(p.damage * 3.0);
+    }
+    p.knockback = 185;
+    p.life = 2.0;
+    pl.parryAttemptOpen = false;
+    const nearOwner =
+      p.owner && !p.owner.dead && Math.hypot(p.owner.x - pl.x, p.owner.y - pl.y) <= 145 ? p.owner : null;
+    triggerPerfectParry(pl, p.x, p.y, nearOwner);
+  }
+
+  function commitProjectileHit(p, pl, viaBubble) {
+    p._pendingHit = null;
+    p.dead = true;
+    const hpBefore = pl.hp;
+    const endBefore = pl.shieldEndurance;
+    const downedBefore = Boolean(pl.downed);
+    if (viaBubble) {
+      damagePlayer(pl, p.damage, p.x, p.y, { canParry: false, canShield: true, unblockable: false });
+    } else {
+      damagePlayer(pl, p.damage, p.x, p.y, {
+        canParry: false,
+        canShield: !p.unblockable,
+        unblockable: Boolean(p.unblockable)
+      });
+    }
+    if (net.active && net.isHost && pl !== player) {
+      if (!Array.isArray(state.parryHitLog)) state.parryHitLog = [];
+      state.parryHitLog.push({
+        p,
+        pl,
+        t: state.time,
+        hpBefore,
+        endBefore,
+        downedBefore,
+        hpAfter: pl.hp,
+        iframesBefore: 0
+      });
+      if (state.parryHitLog.length > 32) state.parryHitLog.shift();
+    }
+  }
+
+  function resolveEnemyProjectileVsPlayer(p, pl) {
+    if (!p || p.dead || p.friendly || !pl) return false;
+    const pRad = p.radius || 9;
+    const dToPl = Math.hypot(pl.x - p.x, pl.y - p.y);
+    const canDeflectShot = !p.unblockable && p.tier !== 'heavy';
+    const bubbleContact =
+      pl.shieldActive && !p.unblockable && dToPl <= getShieldBubbleRadius(pl) + pRad * 0.72;
+    const bodyContact = dToPl <= pl.bulletRadius + pRad * 0.82;
+    if (!bubbleContact && !bodyContact) return false;
+
+    // 1. Perfect parry: only while the timed window from the press is open.
+    const lateForThisPress = p._noParryFor instanceof Set && p._noParryFor.has(pl);
+    if (canDeflectShot && parryWindowOpen(pl) && !lateForThisPress) {
+      reflectProjectileFromParry(p, pl);
+      return true;
+    }
+
+    // Co-op guest latency: hold the outcome briefly so a parry pressed in time on the
+    // guest (arriving up to RTT/2 later, capped) can still win. Never both outcomes.
+    const hold = net.active && net.isHost && pl !== player ? parryLagAllowance(pl) : 0;
+    if (hold > 0 && canDeflectShot && (pl.parryRecovery || 0) <= 0) {
+      p._pendingHit = { pl, t: state.time, until: state.time + hold, viaBubble: bubbleContact };
+      return true;
+    }
+
+    // 2./3. Held guard absorbs (endurance) or the hit lands.
+    commitProjectileHit(p, pl, bubbleContact);
+    return true;
+  }
+
+  function resolvePendingParryHits(pl) {
+    if (!pl) return;
+    for (const p of state.projectiles) {
+      const ph = p && p._pendingHit;
+      if (!ph || ph.pl !== pl || p.dead || p.friendly) continue;
+      const late = p._noParryFor instanceof Set && p._noParryFor.has(pl);
+      if (parryWindowOpen(pl) && !late && !p.unblockable && p.tier !== 'heavy') {
+        reflectProjectileFromParry(p, pl);
+      }
+    }
+    // Late-arriving press: undo a just-committed hit if contact fell inside
+    // [press, press + window + allowance] on the host clock.
+    if (!Array.isArray(state.parryHitLog) || !(pl.parryOpenedAt >= 0)) return;
+    const start = pl.parryOpenedAt - 0.017;
+    const end = pl.parryOpenedAt + PARRY_WINDOW + (pl.parryAllowBonus || 0) + 0.001;
+    for (let i = state.parryHitLog.length - 1; i >= 0; i--) {
+      const h = state.parryHitLog[i];
+      if (!h || h.pl !== pl || h.undone) continue;
+      if (h.t < start || h.t > end) continue;
+      if (!parryWindowOpen(pl) && !(pl.shieldActive && pl.parryAttemptOpen)) continue;
+      if (pl.downed && !h.downedBefore) {
+        // Don't resurrect edge cases beyond restoring the pre-hit state.
+      }
+      pl.hp = Math.max(pl.hp, h.hpBefore);
+      if (h.downedBefore === false && pl.downed) {
+        pl.downed = false;
+        pl.reviveProgress = 0;
+      }
+      pl.shieldEndurance = Math.max(pl.shieldEndurance, h.endBefore);
+      pl.hurtFlash = 0;
+      h.undone = true;
+      const p = h.p;
+      if (p && !p.friendly) {
+        if (p.dead || !state.projectiles.includes(p)) {
+          p.dead = false;
+          if (!state.projectiles.includes(p)) state.projectiles.push(p);
+        }
+        reflectProjectileFromParry(p, pl);
+      }
+      if (net.active && net.isHost) {
+        net.sendCombatEvent('player_parry_undo', {
+          targetSlot: pl.slot,
+          hp: pl.hp,
+          endurance: Math.round(pl.shieldEndurance)
+        });
+      }
+    }
+  }
+
+  function tickPendingParryHits() {
+    if (!Array.isArray(state.parryHitLog)) state.parryHitLog = [];
+    for (const p of state.projectiles) {
+      const ph = p && p._pendingHit;
+      if (!ph) continue;
+      const pl = ph.pl;
+      if (p.dead || p.friendly) {
+        p._pendingHit = null;
+        continue;
+      }
+      if (!pl || pl.downed || pl.hp <= 0) {
+        p._pendingHit = null;
+        p.dead = true;
+        continue;
+      }
+      if (parryWindowOpen(pl) && !p.unblockable && p.tier !== 'heavy') {
+        reflectProjectileFromParry(p, pl);
+        continue;
+      }
+      if (state.time >= ph.until) {
+        commitProjectileHit(p, pl, ph.viaBubble);
+      }
+    }
+    if (state.parryHitLog.length) {
+      state.parryHitLog = state.parryHitLog.filter((h) => h && !h.undone && state.time - h.t < 0.4);
     }
   }
 
@@ -8346,8 +8588,8 @@ import {
     }
     if (pl.parryDeflectGrace > 0) {
       pl.parryDeflectGrace = Math.max(0, pl.parryDeflectGrace - dt);
-      checkProjectileParry(pl);
     }
+    tickParryTimers(pl, dt);
 
     if (pl.shieldLockoutTimer > 0) {
       pl.shieldLockoutTimer = Math.max(0, pl.shieldLockoutTimer - dt);
@@ -8361,7 +8603,7 @@ import {
       pl.shieldHoldElapsed = (pl.shieldHoldElapsed || 0) + dt;
       if (pl.shieldPowerWindow > 0) {
         pl.shieldPowerWindow = Math.max(0, pl.shieldPowerWindow - dt);
-        checkProjectileParry(pl);
+        if (pl.shieldPowerWindow <= 0) closeParryAttempt(pl, true);
       } else {
         pl.shieldEndurance = Math.max(0, pl.shieldEndurance - 14 * dt);
         if (pl.shieldEndurance <= 0) {
@@ -8625,6 +8867,7 @@ import {
       if (player.parryDeflectGrace > 0) {
         player.parryDeflectGrace = Math.max(0, player.parryDeflectGrace - dt);
       }
+      tickParryTimers(player, dt);
 
       // Smash Bros. Shield Endurance Lockout, Hold Drain & Passive Regeneration
       if (player.shieldLockoutTimer > 0) {
@@ -8702,7 +8945,7 @@ import {
         player.shieldHoldElapsed += dt;
         if (player.shieldPowerWindow > 0) {
           player.shieldPowerWindow = Math.max(0, player.shieldPowerWindow - dt);
-          checkProjectileParry(player);
+          if (player.shieldPowerWindow <= 0) closeParryAttempt(player, true);
           if (net.active && !net.isHost) {
             checkPeerMeleeParry(player);
           }
@@ -8728,7 +8971,6 @@ import {
         }
       } else {
         if (player.parryDeflectGrace > 0) {
-          checkProjectileParry(player);
           if (net.active && !net.isHost) {
             checkPeerMeleeParry(player);
           }
@@ -9052,7 +9294,12 @@ import {
           if (peer.parryDeflectGrace > 0) {
             peer.parryDeflectGrace = Math.max(0, peer.parryDeflectGrace - dt);
           }
+          tickParryTimers(peer, dt);
           if (!peer.shieldActive) peer.shieldPowerWindow = 0;
+          if (peer.shieldActive && peer.shieldPowerWindow > 0) {
+            peer.shieldPowerWindow = Math.max(0, peer.shieldPowerWindow - dt);
+            if (peer.shieldPowerWindow <= 0) closeParryAttempt(peer, true);
+          }
           if (!peer.downed && peer.hp > 0 && ((peer.shieldActive && peer.shieldPowerWindow > 0) || peer.parryDeflectGrace > 0)) {
             checkProjectileParry(peer);
           }
@@ -9309,10 +9556,15 @@ import {
       // Decay projectile floor scorch decals
       updateAndDrawProjectileDecals(null, state, dt);
 
+      if (!net.active || net.isHost) tickPendingParryHits();
       // Update linear projectiles across all living players (with homing, wall ricochet, trails, pillar occlusion & Shield Bubble)
       const livingForHoming = getLivingPlayers(ectx);
       for (const p of state.projectiles) {
         if (p.dead) continue;
+        if (p._pendingHit) {
+          // Held briefly for co-op lag compensation; resolved by tickPendingParryHits.
+          continue;
+        }
         if (!p._spawned) {
           p._spawned = true;
           triggerProjectileSpawnPuff(p, spawnPixels);
@@ -9415,37 +9667,9 @@ import {
             }
           }
         } else {
-          const canDeflectShot = !p.unblockable && p.tier !== 'heavy';
+          if (p._pendingHit) continue;
           for (const pl of getLivingPlayers(ectx)) {
-            const dToPl = Math.hypot(pl.x - p.x, pl.y - p.y);
-            if (
-              canDeflectShot &&
-              ((pl.shieldActive && pl.shieldPowerWindow > 0) || pl.parryDeflectGrace > 0) &&
-              dToPl <= pl.radius + p.radius + 36
-            ) {
-              checkProjectileParry(pl);
-              break;
-            } else if (
-              pl.shieldActive &&
-              !p.unblockable &&
-              dToPl <= getShieldBubbleRadius(pl) + p.radius * 0.72
-            ) {
-              damagePlayer(pl, p.damage, p.x, p.y, {
-                canParry: canDeflectShot,
-                canShield: true,
-                unblockable: false
-              });
-              p.dead = true;
-              break;
-            } else if (dToPl <= pl.bulletRadius + p.radius * 0.82) {
-              damagePlayer(pl, p.damage, p.x, p.y, {
-                canParry: canDeflectShot,
-                canShield: !p.unblockable,
-                unblockable: Boolean(p.unblockable)
-              });
-              p.dead = true;
-              break;
-            }
+            if (resolveEnemyProjectileVsPlayer(p, pl)) break;
           }
         }
       }
