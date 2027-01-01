@@ -2455,6 +2455,8 @@ import {
     setMusicVol: document.getElementById('set-music-vol'),
     setMusicVal: document.getElementById('set-music-val'),
     setReduceMotion: document.getElementById('set-reduce-motion'),
+    setStickRow: document.getElementById('set-stick-row'),
+    setStickMode: document.getElementById('set-stick-mode'),
     setFullscreenRow: document.getElementById('set-fullscreen-row'),
     setFullscreenToggle: document.getElementById('set-fullscreen-toggle'),
     rotatePrompt: document.getElementById('rotate-prompt'),
@@ -2477,7 +2479,8 @@ import {
     version: 2,
     sfxVol: 100,
     musicVol: 60,
-    reduceMotion: false
+    reduceMotion: false,
+    stickMode: 'fixed'
   };
   function normalizeVolume(value, fallback = 100) {
     if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -2511,6 +2514,7 @@ import {
       }
       userSettings.musicVol = normalizeVolume(parsed.musicVol, 60);
       if (typeof parsed.reduceMotion === 'boolean') userSettings.reduceMotion = parsed.reduceMotion;
+      if (parsed.stickMode === 'floating' || parsed.stickMode === 'fixed') userSettings.stickMode = parsed.stickMode;
       if (
         parsed.version !== 2 ||
         'uiScale' in parsed ||
@@ -2548,6 +2552,20 @@ import {
     if (ui.setSfxVal) ui.setSfxVal.textContent = `${userSettings.sfxVol}%`;
     if (ui.setMusicVol) ui.setMusicVol.value = String(userSettings.musicVol);
     if (ui.setMusicVal) ui.setMusicVal.textContent = `${userSettings.musicVol}%`;
+    if (ui.setStickRow && ui.setStickMode) {
+      const touchDevice = Boolean(
+        (window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches) ||
+        window.location.hash.includes('touch') ||
+        document.body.classList.contains('touch-active')
+      );
+      ui.setStickRow.classList.toggle('hidden', !touchDevice);
+      const floating = userSettings.stickMode === 'floating';
+      ui.setStickMode.textContent = floating ? 'FLOATING' : 'FIXED';
+      ui.setStickMode.setAttribute('aria-pressed', String(floating));
+      ui.setStickMode.classList.toggle('is-on', floating);
+    }
+    document.body.classList.toggle('stick-floating', userSettings.stickMode === 'floating');
+    document.body.classList.toggle('stick-fixed', userSettings.stickMode !== 'floating');
     if (ui.setReduceMotion) {
       ui.setReduceMotion.textContent = userSettings.reduceMotion ? 'ON' : 'OFF';
       ui.setReduceMotion.setAttribute('aria-pressed', String(userSettings.reduceMotion));
@@ -3271,10 +3289,14 @@ import {
       top.className = 'lobby-avatar-top';
       const youTag = document.createElement('span');
       youTag.className = 'lobby-you-tag hidden';
-      youTag.textContent = 'YOU';
+      youTag.title = 'YOU';
+      youTag.setAttribute('aria-label', 'YOU');
+      youTag.innerHTML = '<svg class="lobby-you-chevron" viewBox="0 0 7 5" width="7" height="5" shape-rendering="crispEdges" aria-hidden="true"><path d="M0 0h7v1H6v1H5v1H4v1H3V3H2V2H1V1H0z" fill="currentColor"/></svg>';
       const roleTag = document.createElement('span');
       roleTag.className = 'lobby-role-tag hidden';
-      roleTag.textContent = 'HOST';
+      roleTag.title = 'HOST';
+      roleTag.setAttribute('aria-label', 'HOST');
+      roleTag.innerHTML = '<svg class="lobby-host-crown" viewBox="0 0 9 6" width="9" height="6" shape-rendering="crispEdges" aria-hidden="true"><rect x="0" y="1" width="1" height="4" fill="currentColor"/><rect x="8" y="1" width="1" height="4" fill="currentColor"/><rect x="4" y="0" width="1" height="4" fill="currentColor"/><rect x="1" y="3" width="7" height="1" fill="currentColor"/><rect x="0" y="5" width="9" height="1" fill="currentColor"/><rect x="2" y="2" width="1" height="1" fill="currentColor"/><rect x="6" y="2" width="1" height="1" fill="currentColor"/></svg>';
       const pingTag = document.createElement('span');
       pingTag.className = 'lobby-slot-ping hidden';
       top.append(youTag, roleTag, pingTag);
@@ -3358,7 +3380,8 @@ import {
         }
       });
 
-      root.append(panel, nameWrap);
+      panel.insertBefore(nameWrap, statusBadge);
+      root.append(panel);
       ui.lobbyRosterList.appendChild(root);
       lobbySlotEls.push({
         slot,
@@ -3542,12 +3565,15 @@ import {
           if (document.activeElement !== rec.nameInput) {
             rec.nameInput.value = callsign;
           }
-          rec.statusBadge.textContent = isReady ? 'READY' : 'TAP READY';
+          const touchWords = document.body.classList.contains('touch-active') || input.mode === 'touch';
+          rec.statusBadge.textContent = isReady ? 'READY' : (touchWords ? 'TAP' : 'CLICK');
+          rec.statusBadge.classList.toggle('is-prompt', !isReady);
         } else {
           rec.nameInput.classList.add('hidden');
           rec.nameLabel.classList.remove('hidden');
           rec.nameLabel.textContent = callsign;
           rec.statusBadge.textContent = isReady ? 'READY' : 'WAIT';
+          rec.statusBadge.classList.remove('is-prompt');
         }
 
         rec.statusBadge.classList.toggle('ready', isReady);
@@ -3562,7 +3588,8 @@ import {
         rec.nameLabel.classList.add('hidden');
         rec.nameLabel.textContent = '';
         rec.statusBadge.classList.remove('ready');
-        rec.statusBadge.textContent = '+ INVITE';
+        rec.statusBadge.textContent = 'INVITE';
+        rec.statusBadge.classList.remove('is-prompt');
       }
     }
 
@@ -3589,10 +3616,10 @@ import {
       } else if (roster.length > 1) {
         setLobbyRoomHint('PARTY READY — LAUNCH', 'ready');
       } else {
-        setLobbyRoomHint('');
+        setLobbyRoomHint(hostCanLaunch ? 'SOLO — LAUNCH' : '', hostCanLaunch ? 'ready' : '');
       }
     } else if (!net.ready) {
-      setLobbyRoomHint('TAP YOUR CARD TO READY UP', '');
+      setLobbyRoomHint(document.body.classList.contains('touch-active') || input.mode === 'touch' ? 'TAP YOUR CARD TO READY UP' : 'CLICK YOUR CARD TO READY UP', '');
     } else {
       setLobbyRoomHint('READY — WAITING FOR HOST', 'ready');
     }
@@ -10894,7 +10921,23 @@ import {
   }
 
   // Screen-space (device pixel) co-op identity markers, hidden in solo play.
+  function syncSelfHpFrameTint() {
+    const track = document.getElementById('hp-track');
+    if (!track) return;
+    const coop = Boolean(net.active || state.players.length > 1) && state.mode === 'playing';
+    if (!coop || !player) {
+      track.style.removeProperty('--self-slot-color');
+      track.classList.remove('coop-self-tint');
+      return;
+    }
+    const slot = ((Math.trunc(Number(player.slot) || 0) % 4) + 4) % 4;
+    const color = player.paletteColor || getPaletteForSlot(slot).color;
+    track.style.setProperty('--self-slot-color', color);
+    track.classList.add('coop-self-tint');
+  }
+
   function drawCoopIdentityMarkers() {
+    syncSelfHpFrameTint();
     const prev = ctx;
     ctx = getIdentityOverlayCtx();
     if (state.mode !== 'playing' || !(net.active || state.players.length > 1)) {
@@ -10930,7 +10973,7 @@ import {
         const ry = Math.max(u * 2, Math.round(rx * 0.42));
         const t = Math.max(1, Math.round(u * 0.75));
         ctx.save();
-        ctx.globalAlpha = 0.85;
+        ctx.globalAlpha = 1;
         for (let pass = 0; pass < 2; pass++) {
           ctx.fillStyle = pass === 0 ? '#09070b' : palColor;
           const grow = pass === 0 ? t : 0;
@@ -10953,7 +10996,7 @@ import {
       let chevronY = 0;
       if (isSelf) {
         const head = worldToScreen(pl.x, pl.y - 46);
-        const bob = downed ? 0 : Math.round(Math.sin(state.time * 4.5) * u);
+        const bob = downed || userSettings.reduceMotion ? 0 : Math.round(Math.sin(state.time * 4.2) * u * 1.4);
         x = Math.round(head.x);
         chevronY = Math.round(head.y) + bob - u * 7;
         baseline = chevronY - u * 3;
@@ -11077,16 +11120,17 @@ import {
         const cy = mk.chevronY + dy;
         ctx.save();
         ctx.globalAlpha = mk.downed ? 0.8 : 1;
+        const cu = Math.max(1, Math.round(u * 1.45));
         ctx.fillStyle = '#09070b';
-        ctx.fillRect(cx - u * 5, cy - u, u * 10, u * 3);
-        ctx.fillRect(cx - u * 4, cy + u * 2, u * 8, u * 2);
-        ctx.fillRect(cx - u * 3, cy + u * 4, u * 6, u * 2);
-        ctx.fillRect(cx - u * 2, cy + u * 6, u * 4, u * 2);
+        ctx.fillRect(cx - cu * 5, cy - cu, cu * 10, cu * 3);
+        ctx.fillRect(cx - cu * 4, cy + cu * 2, cu * 8, cu * 2);
+        ctx.fillRect(cx - cu * 3, cy + cu * 4, cu * 6, cu * 2);
+        ctx.fillRect(cx - cu * 2, cy + cu * 6, cu * 4, cu * 2);
         ctx.fillStyle = mk.color;
-        ctx.fillRect(cx - u * 4, cy, u * 8, u * 2);
-        ctx.fillRect(cx - u * 3, cy + u * 2, u * 6, u * 2);
-        ctx.fillRect(cx - u * 2, cy + u * 4, u * 4, u * 2);
-        ctx.fillRect(cx - u, cy + u * 6, u * 2, u);
+        ctx.fillRect(cx - cu * 4, cy, cu * 8, cu * 2);
+        ctx.fillRect(cx - cu * 3, cy + cu * 2, cu * 6, cu * 2);
+        ctx.fillRect(cx - cu * 2, cy + cu * 4, cu * 4, cu * 2);
+        ctx.fillRect(cx - cu, cy + cu * 6, cu * 2, cu);
         ctx.restore();
       }
       if (mk.text) {
@@ -12409,8 +12453,9 @@ import {
       ctx.restore();
     }
     const spr = atlas.getPlayerSprite(slot, group, idx, pl.hurtFlash > 0);
-    const alpha =
+    let alpha =
       pl.iframes > 0 && pl.dashTimer <= 0 && Math.floor(state.time * 22) % 2 === 0 ? 0.6 : 1;
+    if (showCoopIdentity && pl !== player) alpha *= 0.85;
     drawAnchoredSprite(spr, ix, iy + 8, 2, pl.facing || 1, alpha);
 
     // Scabbard Star-Glint & Coiled Focus Spark while charging Variable-Range Dash-Slash
@@ -12747,6 +12792,29 @@ import {
     }
   }
 
+  const safeAreaProbe = { el: null };
+  function readSafeAreaInset(side) {
+    try {
+      if (!safeAreaProbe.el) {
+        const el = document.createElement('div');
+        el.setAttribute('aria-hidden', 'true');
+        el.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:0;';
+        document.body.appendChild(el);
+        safeAreaProbe.el = el;
+      }
+      const el = safeAreaProbe.el;
+      el.style.paddingLeft = '0px';
+      el.style.paddingBottom = '0px';
+      if (side === 'left') el.style.paddingLeft = 'env(safe-area-inset-left, 0px)';
+      else el.style.paddingBottom = 'env(safe-area-inset-bottom, 0px)';
+      const cs = getComputedStyle(el);
+      const v = parseFloat(side === 'left' ? cs.paddingLeft : cs.paddingBottom) || 0;
+      return Math.max(0, Math.round(v));
+    } catch {
+      return 0;
+    }
+  }
+
   function layoutTouchControls(resetToHome = false) {
     const vp = getViewportMetrics();
     const vw = vp.width;
@@ -12779,7 +12847,9 @@ import {
       : 8;
 
     // Floating left joystick: can spawn ANYWHERE in the left 58% zone!
-    const joySize = Math.round(clamp(vh * 0.29, 92, 120));
+    const joySize = userSettings.stickMode === 'floating'
+      ? Math.round(clamp(vh * 0.29, 92, 120))
+      : Math.round(clamp(vh * 0.36, 118, 156));
     const joyHalf = joySize * 0.5;
     const joyMinX = Math.round(joyHalf + 6);
     const joyMaxX = Math.max(joyMinX, Math.round(splitX - joyHalf - 4));
@@ -12787,6 +12857,8 @@ import {
     const joyMaxY = Math.max(joyMinY, Math.round(vh - joyHalf - 6));
     const joyHomeX = clamp(Math.round(Math.max(joyHalf + hudPadX + 14, vw * 0.14)), joyMinX, joyMaxX);
     const joyHomeY = clamp(Math.round(vh - joyHalf - clamp(vh * 0.08, 16, 36)), joyMinY, joyMaxY);
+    const safeL = readSafeAreaInset('left');
+    const safeB = readSafeAreaInset('bottom');
 
     touchLayout.joySize = joySize;
     touchLayout.joyHalf = joyHalf;
@@ -12794,8 +12866,8 @@ import {
     touchLayout.joyMaxX = joyMaxX;
     touchLayout.joyMinY = joyMinY;
     touchLayout.joyMaxY = joyMaxY;
-    touchLayout.joyHomeX = joyHomeX;
-    touchLayout.joyHomeY = joyHomeY;
+    touchLayout.joyHomeX = clamp(joyHomeX + safeL, joyMinX, joyMaxX);
+    touchLayout.joyHomeY = clamp(joyHomeY - safeB, joyMinY, joyMaxY);
 
     // Right thumb-arc action cluster: substantially larger (76-88px primary, 72-80px secondary)
     const slashSize = Math.round(clamp(vh * 0.225, 76, 88));
@@ -12844,8 +12916,8 @@ import {
     touchLayout.actHomeY = actHomeY;
 
     if (resetToHome || dimsChanged || !touchLayout.joyCustom) {
-      touchLayout.joyX = joyHomeX;
-      touchLayout.joyY = joyHomeY;
+      touchLayout.joyX = touchLayout.joyHomeX;
+      touchLayout.joyY = touchLayout.joyHomeY;
       if (resetToHome || dimsChanged) touchLayout.joyCustom = false;
     } else {
       touchLayout.joyX = clamp(touchLayout.joyX, joyMinX, joyMaxX);
@@ -13304,6 +13376,38 @@ import {
     { passive: true }
   );
 
+
+  function applyFixedJoyFromPoint(clientX, clientY) {
+    const maxJoyR = getMaxJoyRadius();
+    let dx = clientX - input.joyOriginX;
+    let dy = clientY - input.joyOriginY;
+    const dist = Math.hypot(dx, dy);
+    const clamped = Math.min(dist, maxJoyR);
+    const ang = Math.atan2(dy, dx);
+    const kx = Math.round(Math.cos(ang) * clamped);
+    const ky = Math.round(Math.sin(ang) * clamped);
+    ui.touchJoyKnob.style.transform = 'translate(' + kx + 'px, ' + ky + 'px)';
+    const norm = maxJoyR > 0 ? clamped / maxJoyR : 0;
+    if (norm < 0.12) {
+      input.joyDX = 0;
+      input.joyDY = 0;
+      input.joyMag = 0;
+      ui.touchJoyBase.classList.remove('moving');
+      clearJoyDirClasses();
+    } else {
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
+      input.joyDX = cosA * norm;
+      input.joyDY = sinA * norm;
+      input.joyMag = norm;
+      ui.touchJoyBase.classList.add('moving');
+      ui.touchJoyBase.classList.toggle('dir-e', cosA > 0.35);
+      ui.touchJoyBase.classList.toggle('dir-w', cosA < -0.35);
+      ui.touchJoyBase.classList.toggle('dir-s', sinA > 0.35);
+      ui.touchJoyBase.classList.toggle('dir-n', sinA < -0.35);
+    }
+  }
+
   function getMaxJoyRadius() {
     const baseW = touchLayout.joySize || ui.touchJoyBase.offsetWidth || 100;
     return Math.max(36, Math.round(baseW * 0.42));
@@ -13325,14 +13429,27 @@ import {
       if (input.joyId !== null) return;
       const t = e.changedTouches[0];
       input.joyId = t.identifier;
-      placeJoyAnchor(t.clientX, t.clientY);
-      input.joyOriginX = t.clientX;
-      input.joyOriginY = t.clientY;
+      if (userSettings.stickMode === 'floating') {
+        placeJoyAnchor(t.clientX, t.clientY);
+        input.joyOriginX = t.clientX;
+        input.joyOriginY = t.clientY;
+      } else {
+        touchLayout.joyCustom = false;
+        touchLayout.joyX = touchLayout.joyHomeX;
+        touchLayout.joyY = touchLayout.joyHomeY;
+        applyTouchPositions();
+        input.joyOriginX = touchLayout.joyX;
+        input.joyOriginY = touchLayout.joyY;
+        triggerHaptic(12);
+      }
 
       ui.touchJoyBase.classList.add('active');
       ui.touchJoyBase.classList.remove('moving');
       clearJoyDirClasses();
       ui.touchJoyKnob.style.transform = 'translate(0px, 0px)';
+      if (userSettings.stickMode !== 'floating') {
+        applyFixedJoyFromPoint(t.clientX, t.clientY);
+      }
     },
     { passive: false }
   );
@@ -13350,8 +13467,9 @@ import {
           let dy = t.clientY - input.joyOriginY;
           let dist = Math.hypot(dx, dy);
 
+          const fixedStick = userSettings.stickMode !== 'floating';
           // Softly leash the floating reticle when thumb drifts far so direction reversals stay instant
-          if (dist > leashR) {
+          if (!fixedStick && dist > leashR) {
             const angL = Math.atan2(dy, dx);
             const pull = dist - leashR;
             input.joyOriginX += Math.cos(angL) * pull;
@@ -13370,7 +13488,8 @@ import {
           ui.touchJoyKnob.style.transform = `translate(${kx}px, ${ky}px)`;
 
           const norm = clamped / maxJoyR;
-          if (norm < 0.15) {
+          const dead = fixedStick ? 0.12 : 0.15;
+          if (norm < dead) {
             input.joyDX = 0;
             input.joyDY = 0;
             input.joyMag = 0;
@@ -13978,6 +14097,14 @@ import {
     userSettings.musicVol = clamp(next, 0, 100);
     saveUserSettings();
     applyUserSettings();
+  });
+
+  ui.setStickMode?.addEventListener('click', () => {
+    userSettings.stickMode = userSettings.stickMode === 'floating' ? 'fixed' : 'floating';
+    sfx.uiToggle(userSettings.stickMode === 'floating');
+    saveUserSettings();
+    syncSettingsDom();
+    if (typeof layoutTouchControls === 'function') layoutTouchControls(true);
   });
 
   ui.setReduceMotion?.addEventListener('click', () => {
