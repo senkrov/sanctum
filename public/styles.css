@@ -6175,16 +6175,7 @@ body.compact-vh #boss-hud .boss-bar-track {
   color: var(--muted);
   border-color: #2b2138;
 }
-@media (hover: hover) and (pointer: fine) {
-  .lobby-avatar-slot.empty:hover .lobby-avatar-panel {
-    background: #100b18;
-    border-color: #6b5982;
-  }
-  .lobby-avatar-slot.empty:hover .lobby-ready-badge {
-    color: var(--bone);
-    border-bottom-color: #6b5982;
-  }
-}
+/* Empty slots stay identical even while the pointer rests on one of them. */
 .lobby-avatar-slot.empty .lobby-avatar-panel:focus-visible {
   outline: 1px solid #6b5982;
   outline-offset: 2px;
@@ -6248,4 +6239,20 @@ body.stick-floating #touch-joy-base {
 }
 #hp-track.coop-self-tint.critical {
   border-color: var(--crimson-hi);
+}
+
+/* Pixel check beside READY, same on every device */
+.lobby-ready-badge.has-check::after {
+  content: "";
+  display: inline-block;
+  width: 0.72em;
+  height: 0.62em;
+  margin-left: 0.28em;
+  vertical-align: 0.02em;
+  background:
+    linear-gradient(currentColor, currentColor) 0 45% / 28% 28% no-repeat,
+    linear-gradient(currentColor, currentColor) 22% 72% / 28% 28% no-repeat,
+    linear-gradient(currentColor, currentColor) 44% 48% / 28% 28% no-repeat,
+    linear-gradient(currentColor, currentColor) 66% 22% / 28% 28% no-repeat,
+    linear-gradient(currentColor, currentColor) 86% 0% / 28% 28% no-repeat;
 }

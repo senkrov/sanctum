@@ -3565,8 +3565,8 @@ import {
           if (document.activeElement !== rec.nameInput) {
             rec.nameInput.value = callsign;
           }
-          const touchWords = document.body.classList.contains('touch-active') || input.mode === 'touch';
-          rec.statusBadge.textContent = isReady ? 'READY' : (touchWords ? 'TAP' : 'CLICK');
+          rec.statusBadge.textContent = isReady ? 'READY' : 'READY?';
+          rec.statusBadge.classList.toggle('has-check', isReady);
           rec.statusBadge.classList.toggle('is-prompt', !isReady);
         } else {
           rec.nameInput.classList.add('hidden');
@@ -3574,6 +3574,7 @@ import {
           rec.nameLabel.textContent = callsign;
           rec.statusBadge.textContent = isReady ? 'READY' : 'WAIT';
           rec.statusBadge.classList.remove('is-prompt');
+          rec.statusBadge.classList.toggle('has-check', isReady);
         }
 
         rec.statusBadge.classList.toggle('ready', isReady);
@@ -3589,7 +3590,7 @@ import {
         rec.nameLabel.textContent = '';
         rec.statusBadge.classList.remove('ready');
         rec.statusBadge.textContent = 'INVITE';
-        rec.statusBadge.classList.remove('is-prompt');
+        rec.statusBadge.classList.remove('is-prompt', 'has-check');
       }
     }
 
