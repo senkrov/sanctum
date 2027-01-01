@@ -10,6 +10,18 @@
  *  - Hybrid controls: Laptop Keyboard-Only, Mouse & Keyboard, Mobile Multi-Touch
  * ============================================================================ */
 import { createTitleGateRenderer } from './title-gate.js';
+import {
+  setProjectileCacheDpr,
+  updateProjectileTrail,
+  drawProjectileSprite,
+  drawMortarSprite,
+  drawPixelMortarTelegraph,
+  drawPixelEmberZone,
+  triggerProjectileSpawnPuff,
+  triggerProjectileImpact,
+  updateAndDrawProjectileDecals,
+  getProjectileSparkColor
+} from './projectiles.js';
 import { MusicEngine, computeLowHealthAudioCurve, DEFAULT_SOUNDPACK_ID } from './music.js';
 import { SoundEngine } from './sfx.js';
 import {
@@ -3040,6 +3052,7 @@ import {
     enemies: [],
     pickups: [],
     projectiles: [],
+    projDecals: [],
     mortars: [],
     hazardZones: [],
     enemyArenaEffects: [],
@@ -4320,8 +4333,11 @@ import {
           cur.y = sp.y;
         }
         cur.kind = sp.kind || 'orb';
+        cur.subKind = sp.subKind || '';
         cur.friendly = Boolean(sp.friendly);
         cur.deflected = Boolean(sp.deflected);
+        if (sp.os != null) cur.ownerSlot = sp.os;
+        cur.bounces = sp.bn || 0;
         cur.unblockable = Boolean(sp.unblockable);
         cur.pierce = Boolean(sp.pierce);
         cur.tier = sp.tier || 'light';
@@ -4373,6 +4389,7 @@ import {
           cur.blastRadius = sm.blastRadius || 64;
           cur.unblockable = Boolean(sm.unblockable);
           cur.droppedOnDeath = Boolean(sm.droppedOnDeath);
+          cur.mortarKind = sm.mk || '';
           cur.playerDamage = cur.playerDamage ?? 28;
           cur.enemyDamage = cur.enemyDamage ?? (cur.droppedOnDeath ? 46 : 0);
           cur.hazardRadius = cur.hazardRadius ?? Math.round(cur.blastRadius * 0.76);
@@ -7694,6 +7711,9 @@ import {
         p.friendly = true;
         p.deflected = true;
         p.attacker = pl;
+        p.ownerSlot = pl.slot ?? 0;
+        p.homingRate = 0;
+        p._trail = [];
         let targetAng = pl.aimAngle || 0;
         if (p.owner && !p.owner.dead) {
           targetAng = Math.atan2(p.owner.y - p.y, p.owner.x - p.x);
@@ -7723,7 +7743,7 @@ import {
               : null;
           triggerPerfectParry(pl, p.x, p.y, nearOwner);
         } else {
-          spawnPixels(p.x, p.y, 5, '#7df4ff', 150);
+          spawnPixels(p.x, p.y, 5, getPaletteForSlot(pl.slot ?? 0).color, 150);
         }
       }
     }
@@ -7737,6 +7757,7 @@ import {
       kind: 'crimson_wave',
       friendly: true,
       attacker: pl,
+      ownerSlot: pl.slot ?? 0,
       pierce: true,
       hitIds: new Set(),
       x: pl.x + Math.cos(angle) * 24,
@@ -9285,14 +9306,42 @@ import {
         state.hazardZones.length = hzWrite;
       }
 
-      // Update linear projectiles across all living players (with pillar occlusion, 9px bullet hurtbox & Shield Bubble)
+      // Decay projectile floor scorch decals
+      updateAndDrawProjectileDecals(null, state, dt);
+
+      // Update linear projectiles across all living players (with homing, wall ricochet, trails, pillar occlusion & Shield Bubble)
+      const livingForHoming = getLivingPlayers(ectx);
       for (const p of state.projectiles) {
         if (p.dead) continue;
+        if (!p._spawned) {
+          p._spawned = true;
+          triggerProjectileSpawnPuff(p, spawnPixels);
+        }
         if (p.accel) {
           p.vx += Math.cos(p.angle) * p.accel * dt;
           p.vy += Math.sin(p.angle) * p.accel * dt;
         }
-        if (p.curveRate) {
+        if (p.homingRate && !p.friendly && livingForHoming.length > 0) {
+          let bestPl = livingForHoming[0];
+          let bestD2 = Infinity;
+          for (const pl of livingForHoming) {
+            const d2 = (pl.x - p.x) * (pl.x - p.x) + (pl.y - p.y) * (pl.y - p.y);
+            if (d2 < bestD2) { bestD2 = d2; bestPl = pl; }
+          }
+          if (bestPl) {
+            const spd = Math.hypot(p.vx, p.vy) || 180;
+            const curAng = Math.atan2(p.vy, p.vx);
+            const wantAng = Math.atan2(bestPl.y - p.y, bestPl.x - p.x);
+            let diff = wantAng - curAng;
+            while (diff > Math.PI) diff -= TAU;
+            while (diff < -Math.PI) diff += TAU;
+            const maxTurn = p.homingRate * dt;
+            const nextAng = curAng + clamp(diff, -maxTurn, maxTurn);
+            p.angle = nextAng;
+            p.vx = Math.cos(nextAng) * spd;
+            p.vy = Math.sin(nextAng) * spd;
+          }
+        } else if (p.curveRate) {
           const spd = Math.hypot(p.vx, p.vy);
           p.angle += p.curveRate * dt;
           p.vx = Math.cos(p.angle) * spd;
@@ -9301,15 +9350,35 @@ import {
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         p.life -= dt;
-        if (
-          p.life <= 0 ||
-          p.x < ARENA.wallPad ||
-          p.x > ARENA.w - ARENA.wallPad ||
-          p.y < ARENA.wallPad ||
-          p.y > ARENA.h - ARENA.wallPad
-        ) {
+        updateProjectileTrail(p, dt);
+
+        if (p.life <= 0) {
           p.dead = true;
+          if (p.subKind === 'homing_hex') {
+            spawnPixels(p.x, p.y, 4, getProjectileSparkColor(p), 85);
+          }
           continue;
+        }
+
+        const hitLeft = p.x < ARENA.wallPad;
+        const hitRight = p.x > ARENA.w - ARENA.wallPad;
+        const hitTop = p.y < ARENA.wallPad;
+        const hitBottom = p.y > ARENA.h - ARENA.wallPad;
+        if (hitLeft || hitRight || hitTop || hitBottom) {
+          if (p.bounces > 0) {
+            if (hitLeft) { p.x = ARENA.wallPad + 1; p.vx = Math.abs(p.vx); }
+            else if (hitRight) { p.x = ARENA.w - ARENA.wallPad - 1; p.vx = -Math.abs(p.vx); }
+            if (hitTop) { p.y = ARENA.wallPad + 1; p.vy = Math.abs(p.vy); }
+            else if (hitBottom) { p.y = ARENA.h - ARENA.wallPad - 1; p.vy = -Math.abs(p.vy); }
+            p.angle = Math.atan2(p.vy, p.vx);
+            p.bounces--;
+            sfx.projectileImpact();
+            triggerProjectileImpact(p, state, spawnPixels, true);
+          } else {
+            p.dead = true;
+            triggerProjectileImpact(p, state, spawnPixels, false);
+            continue;
+          }
         }
 
         if (!p.pierce) {
@@ -9317,13 +9386,7 @@ import {
             if (Math.hypot(p.x - pil.x, p.y - pil.y) < pil.r + p.radius * 0.6) {
               p.dead = true;
               sfx.projectileImpact();
-              spawnPixels(
-                p.x,
-                p.y,
-                4,
-                p.friendly ? '#7df4ff' : p.tier === 'heavy' ? '#ff9836' : '#ff4f6d',
-                100
-              );
+              triggerProjectileImpact(p, state, spawnPixels, false);
               break;
             }
           }
@@ -11309,20 +11372,12 @@ import {
       }
     }
 
-    // 2. Smoldering ember zones
+    // 1b. Projectile impact floor scorch decals
+    updateAndDrawProjectileDecals(ctx, state, 0);
+
+    // 2. Smoldering ember zones (crisp pixel perimeter + flickering coals)
     for (const hz of state.hazardZones) {
-      const a = clamp(hz.life / hz.maxLife, 0, 1);
-      ctx.save();
-      ctx.translate(Math.round(hz.x), Math.round(hz.y));
-      ctx.strokeStyle = `rgba(255, 138, 42, ${0.55 * a})`;
-      ctx.fillStyle = `rgba(210, 68, 18, ${0.14 * a})`;
-      ctx.lineWidth = 2;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.arc(0, 0, Math.round(hz.r), 0, TAU);
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
+      drawPixelEmberZone(ctx, hz, state.time);
     }
 
     // 2b. Pulsing Ground Spawn Rifts (0.40s reinforcement portals)
@@ -11442,14 +11497,13 @@ import {
       drawCutStreaks();
     }
 
-    // 9. Projectiles & Arcing Flasks
+    // 9. Projectiles & Arcing Bombs/Embers
     if (atlas.loaded) {
       for (const p of state.projectiles) drawProjectile(p);
       for (const m of state.mortars) {
         if (m.elapsed < 0) continue;
-        drawPixelShadow(m.x, m.y + 4, 8, 4);
-        const spr = atlas.frames.vfx_flask[Math.floor(state.time * 10) % 2];
-        drawRotatedPixelSprite(spr, m.x, m.y - m.z, 2, 0, 1, 1);
+        drawPixelShadow(m.x, m.y + 4, 12, 6);
+        drawMortarSprite(ctx, m, state.time);
       }
     }
 
@@ -12056,43 +12110,9 @@ import {
   }
 
   function drawAllTelegraphs() {
-    // 1. Tier 2 Heavy AOE: Arcing Mortar / Dropped Volatile Flask Target Circles (Bold Amber Dashed!)
+    // 1. Tier 2 Heavy AOE: Crisp Pixel Blast-Radius Markers for Bombs & Lobbed Embers
     for (const m of state.mortars) {
-      const t = clamp(Math.max(0, m.elapsed) / m.duration, 0, 1);
-      const tx = Math.round(m.targetX);
-      const ty = Math.round(m.targetY);
-      const r = Math.round(m.blastRadius);
-
-      ctx.save();
-      ctx.translate(tx, ty);
-      ctx.fillStyle = 'rgba(255, 152, 54, 0.16)';
-      ctx.beginPath();
-      ctx.arc(0, 0, r, 0, TAU);
-      ctx.fill();
-
-      ctx.fillStyle = 'rgba(255, 178, 72, 0.24)';
-      ctx.beginPath();
-      ctx.arc(0, 0, Math.max(4, Math.round(r * t)), 0, TAU);
-      ctx.fill();
-
-      ctx.setLineDash([7, 5]);
-      ctx.strokeStyle = '#ff9836';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(0, 0, r, 0, TAU);
-      ctx.stroke();
-
-      ctx.setLineDash([]);
-      ctx.strokeStyle = '#ffe28a';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(0, 0, Math.max(4, Math.round(r * t)), 0, TAU);
-      ctx.stroke();
-
-      ctx.fillStyle = '#ffe28a';
-      ctx.fillRect(-5, -1, 10, 2);
-      ctx.fillRect(-1, -5, 2, 10);
-      ctx.restore();
+      drawPixelMortarTelegraph(ctx, m);
     }
 
     // 2. All 12 Regular Archetype, 5 Warden & 5 Major Boss 1:1 Locked Telegraphs, Fissures & Miasma Waves
@@ -12673,33 +12693,7 @@ import {
   }
 
   function drawProjectile(p) {
-    const ang = Math.atan2(p.vy, p.vx);
-    const phase = Math.floor(state.time * 12) % 2;
-
-    if (p.kind === 'crimson_wave') {
-      drawRotatedPixelSprite(atlas.frames.vfx_wave_cyan[phase], p.x, p.y, p.scale || 3, ang, 1, 1);
-    } else if (p.kind === 'glaive_lance') {
-      const spr = atlas.tinted.vfx_thrust.violet[phase] || atlas.frames.vfx_thrust[phase];
-      drawRotatedPixelSprite(spr, p.x, p.y, p.scale || 2, ang, 1, 1);
-    } else if (p.kind === 'boss_wave') {
-      const spr = p.unblockable
-        ? (Math.floor(state.time * 18) % 2 === 0
-            ? atlas.tinted.vfx_boss_wave.violet[phase]
-            : atlas.tinted.vfx_boss_wave.white[phase])
-        : p.tier === 'heavy'
-        ? atlas.tinted.vfx_boss_wave.gold[phase]
-        : atlas.frames.vfx_boss_wave[phase];
-      drawRotatedPixelSprite(spr, p.x, p.y, p.scale || 2, ang, 1, 1);
-    } else {
-      const spr = p.deflected
-        ? atlas.tinted.vfx_orb.cyan[phase]
-        : p.unblockable
-        ? atlas.tinted.vfx_orb.violet[phase]
-        : p.tier === 'heavy'
-        ? atlas.tinted.vfx_orb.gold[phase]
-        : atlas.frames.vfx_orb[phase];
-      drawRotatedPixelSprite(spr, p.x, p.y, p.scale || 2, 0, 1, 1);
-    }
+    drawProjectileSprite(ctx, p, state.time);
   }
 
   function drawPixelReticle(mx, my) {
@@ -12969,6 +12963,7 @@ import {
   function resize() {
     const vp = getViewportMetrics();
     const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+    setProjectileCacheDpr(dpr);
     state.dpr = dpr;
     state.cssWidth = vp.width;
     state.cssHeight = vp.height;

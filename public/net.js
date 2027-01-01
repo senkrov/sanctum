@@ -649,8 +649,15 @@ export function serializeWorldSnapshot(state) {
     };
     projOutIdx++;
     if (p.kind && p.kind !== 'orb') pr.kind = p.kind;
+    if (p.subKind) pr.subKind = p.subKind;
+    else if ((!p.kind || p.kind === 'orb') && p.owner &&
+             (p.owner.isBoss || /^(boss_|midboss_)/.test(p.owner.type || ''))) {
+      pr.subKind = 'boss_orb';
+    }
     if (p.friendly) pr.friendly = true;
     if (p.deflected) pr.deflected = true;
+    if ((p.friendly || p.deflected) && p.ownerSlot != null) pr.os = p.ownerSlot;
+    if (p.bounces > 0) pr.bn = p.bounces;
     if (p.unblockable) pr.unblockable = true;
     if (p.pierce) pr.pierce = true;
     if (p.tier && p.tier !== 'light') pr.tier = p.tier;
@@ -681,6 +688,7 @@ export function serializeWorldSnapshot(state) {
     mortarOutIdx++;
     if (m.unblockable) mr.unblockable = true;
     if (m.droppedOnDeath) mr.droppedOnDeath = true;
+    if (m.mortarKind) mr.mk = m.mortarKind;
     outMortars.push(mr);
   }
 

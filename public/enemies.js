@@ -2742,7 +2742,8 @@ export function handleEnemyDeathEffects(ctx, enemy) {
       blastRadius: 68,
       playerDamage: 45,
       enemyDamage: 52,
-      droppedOnDeath: true
+      droppedOnDeath: true,
+      mortarKind: 'lit_bomb'
     });
   }
 
@@ -3638,26 +3639,30 @@ const wraithArchetypeHandler = {
         e.vy = Math.sin(e.strikeAngle) * 340;
         nctx.sfx?.slash?.(1, 1.22);
 
-        // Elite Twist: short twin-crescent 22 HP shadow dagger pair alongside blink-ambush slash
-        if (e.isElite && e._wasBlinkAmbush) {
-          for (const side of [-1, 1]) {
-            const dang = e.strikeAngle + side * 0.24;
-            const spd = 340;
+        // Wraith spiral ring burst of parryable wraith_shards on blink-ambush (wave-scaled)
+        if (e._wasBlinkAmbush) {
+          const wWave = nctx.state.wave ?? 1;
+          const shardCount = e.isElite || wWave >= 26 ? 6 : 4;
+          const spinDir = e.strafeSeed || 1;
+          const spd = 245;
+          for (let k = 0; k < shardCount; k++) {
+            const dang = e.strikeAngle + (k * TAU) / shardCount;
             nctx.state.projectiles.push({
-              kind: 'boss_wave',
+              kind: 'orb',
+              subKind: 'wraith_shard',
               tier: 'standard',
               friendly: false,
               owner: e,
-              scale: 1.5,
               x: e.lockX + Math.cos(dang) * 18,
               y: e.lockY + Math.sin(dang) * 18,
               vx: Math.cos(dang) * spd,
               vy: Math.sin(dang) * spd,
               angle: dang,
+              curveRate: 0.34 * spinDir,
               radius: 9,
-              damage: 22,
-              life: 0.62,
-              maxLife: 0.62
+              damage: 20,
+              life: 1.75,
+              maxLife: 1.75
             });
           }
         }
@@ -4456,6 +4461,7 @@ const lancerArchetypeHandler = {
         nctx.sfx?.projectileFire?.();
         nctx.state.projectiles.push({
           kind: 'glaive_lance',
+          subKind: 'glaive_lance',
           tier: 'standard',
           friendly: false,
           owner: e,
@@ -4469,6 +4475,28 @@ const lancerArchetypeHandler = {
           life: 2.1,
           maxLife: 2.1
         });
+        if (e.isElite || (nctx.state.wave ?? 1) >= 32) {
+          for (const side of [-1, 1]) {
+            const rang = e.strikeAngle + side * 0.32;
+            nctx.state.projectiles.push({
+              kind: 'orb',
+              subKind: 'ricochet_shard',
+              tier: 'standard',
+              friendly: false,
+              owner: e,
+              bounces: 1,
+              x: e.lockX + Math.cos(rang) * 20,
+              y: e.lockY + Math.sin(rang) * 20,
+              vx: Math.cos(rang) * 320,
+              vy: Math.sin(rang) * 320,
+              angle: rang,
+              radius: 8,
+              damage: 20,
+              life: 2.6,
+              maxLife: 2.6
+            });
+          }
+        }
       }
     } else if (e.aiState === 'thrust3_strike') {
       e.aiTimer -= dt;
@@ -4890,13 +4918,18 @@ const acolyteArchetypeHandler = {
       if (e.attackCooldown <= 0 && dist <= 560) {
         if (director.requestAttackToken(nctx, e, 1.0, false)) {
           e.aiState = 'windup';
-          const isWave6Plus =
-            (nctx.state.waveIndex ?? 0) >= 5 || (nctx.state.wave ?? 1) >= 6;
-          e.orbOffsets = e.isElite
-            ? [-0.24, 0, 0.24]
-            : isWave6Plus
-            ? [0, 0.18 * (e.strafeSeed || 1)]
-            : [0];
+          e._castCount = (e._castCount || 0) + 1;
+          const aWave = nctx.state.wave ?? 1;
+          if (e.isElite) {
+            e.orbOffsets = [-0.24, 0, 0.24];
+          } else if (aWave >= 5) {
+            e.orbOffsets = [-0.24, 0, 0.24];
+          } else if (aWave >= 3 && e._castCount % 2 === 0) {
+            e.orbOffsets = [-0.22, 0, 0.22];
+          } else {
+            e.orbOffsets = [0];
+          }
+          e._ricochetOuter = e.isElite || (aWave >= 7 && e._castCount % 3 === 0);
           e.strafeSeed = -(e.strafeSeed || 1);
           e.volleyCount = e.orbOffsets.length;
           const pred = director.predictTargetPos(target, 0.20, nctx.arena, 42);
@@ -4934,12 +4967,15 @@ const acolyteArchetypeHandler = {
           // Staggered chevron muzzle offset for Elite 3-orb crossfire fan
           const muzzleDist = e.isElite && off === 0 ? 25 : 16;
           nctx.sfx?.projectileFire?.();
+          const isRicochet = Boolean(e._ricochetOuter && off !== 0);
           nctx.state.projectiles.push({
             kind: 'orb',
+            subKind: isRicochet ? 'ricochet_shard' : 'blood_bolt',
             tier: 'standard',
             pierce: false,
             friendly: false,
             owner: e,
+            bounces: isRicochet ? 1 : 0,
             x: ox + Math.cos(ang) * muzzleDist,
             y: oy + Math.sin(ang) * muzzleDist,
             vx: Math.cos(ang) * spd,
@@ -4947,8 +4983,8 @@ const acolyteArchetypeHandler = {
             angle: ang,
             radius: 10,
             damage: 20,
-            life: 3.3,
-            maxLife: 3.3
+            life: isRicochet ? 3.5 : 3.1,
+            maxLife: isRicochet ? 3.5 : 3.1
           });
         }
 
@@ -5133,7 +5169,8 @@ const bomberArchetypeHandler = {
             hazardLife: 2.1,
             tickDamage: 10,
             owner: e,
-            droppedOnDeath: false
+            droppedOnDeath: false,
+            mortarKind: 'lit_bomb'
           });
         }
 
@@ -5186,36 +5223,36 @@ const bomberArchetypeHandler = {
 //     double-line laser sightline lock (sniperLock -> sniperFire),
 //     45 HP Tier 2 Heavy bolt (780 px/s, radius 9, pierce: false),
 //     Elite 2-bolt rapid double-tap (bolt 2 0.14s later along locked sightline)
-function fireCrossbowHeavyBolt(nctx, e, ox, oy, angle) {
+function fireCrossbowHeavyBolt(nctx, e, ox, oy, angle, isLeadLight = false) {
   nctx.sfx?.sniperFire?.();
-  e.vx = (e.vx || 0) - Math.cos(angle) * 145;
-  e.vy = (e.vy || 0) - Math.sin(angle) * 145;
+  e.vx = (e.vx || 0) - Math.cos(angle) * (isLeadLight ? 90 : 145);
+  e.vy = (e.vy || 0) - Math.sin(angle) * (isLeadLight ? 90 : 145);
   nctx.spawnPixels(
     ox + Math.cos(angle) * 18,
     oy + Math.sin(angle) * 18,
     6,
-    '#ffe28a',
+    isLeadLight ? '#f22038' : '#ffe28a',
     155,
     angle,
     0.32
   );
 
-  const spd = 780;
+  const spd = isLeadLight ? 640 : 780;
   nctx.state.projectiles.push({
     kind: 'boss_wave',
     subKind: 'crossbow_bolt',
-    tier: 'heavy',
+    tier: isLeadLight ? 'standard' : 'heavy',
     pierce: false,
     friendly: false,
     owner: e,
-    scale: 1.85,
+    scale: isLeadLight ? 1.5 : 1.85,
     x: ox + Math.cos(angle) * 16,
     y: oy + Math.sin(angle) * 16,
     vx: Math.cos(angle) * spd,
     vy: Math.sin(angle) * spd,
     angle,
     radius: 9,
-    damage: 45,
+    damage: isLeadLight ? 24 : 45,
     life: 1.9,
     maxLife: 1.9
   });
@@ -5318,12 +5355,14 @@ const crossbowArchetypeHandler = {
       if (lockState.finished) {
         const ox = e.lockX ?? e.x;
         const oy = e.lockY ?? e.y;
-        fireCrossbowHeavyBolt(nctx, e, ox, oy, e.strikeAngle);
+        const xWave = nctx.state.wave ?? 1;
+        const doVolley = e.isElite || xWave >= 18;
+        fireCrossbowHeavyBolt(nctx, e, ox, oy, e.strikeAngle, doVolley && !e.isElite);
 
-        if (e.isElite) {
+        if (doVolley) {
           e._doubleTapAngle = e.strikeAngle;
           e.aiState = 'double_tap';
-          e.aiTimer = 0.14;
+          e.aiTimer = e.isElite ? 0.14 : 0.18;
         } else {
           director.releaseAttackToken(e);
           e.aiState = 'recover';
@@ -5651,18 +5690,23 @@ const chanterArchetypeHandler = {
       if (lockState.finished) {
         const ox = e.lockX ?? e.x;
         const oy = e.lockY ?? e.y;
+        e._castCount = (e._castCount || 0) + 1;
         const offsets =
           Array.isArray(e.orbOffsets) && e.orbOffsets.length > 0 ? e.orbOffsets : [0];
-        const spd = 305;
+        const castHoming = e.isElite || e._castCount % 2 === 0;
 
         for (const off of offsets) {
           const ang = e.strikeAngle + off;
+          const isHoming = castHoming && off === 0;
+          const spd = isHoming ? 185 : 305;
           nctx.state.projectiles.push({
             kind: 'orb',
+            subKind: isHoming ? 'homing_hex' : 'hex_sigil',
             tier: 'standard',
             pierce: false,
             friendly: false,
             owner: e,
+            homingRate: isHoming ? 1.55 : 0,
             x: ox + Math.cos(ang) * 16,
             y: oy + Math.sin(ang) * 16,
             vx: Math.cos(ang) * spd,
@@ -5670,8 +5714,8 @@ const chanterArchetypeHandler = {
             angle: ang,
             radius: 10,
             damage: 20,
-            life: 3.1,
-            maxLife: 3.1
+            life: isHoming ? 2.6 : 3.1,
+            maxLife: isHoming ? 2.6 : 3.1
           });
         }
 
@@ -5820,6 +5864,56 @@ const censerArchetypeHandler = {
             sectorAng,
             CENSER_WAVE_HALF_ANGLE
           );
+        }
+
+        // Lob 2 (or 3 for Elite) arcing ember clusters leaving short-lived floor embers
+        const emberCount = e.isElite ? 3 : 2;
+        const cTgt = e.currentTarget || target;
+        for (let m = 0; m < emberCount; m++) {
+          const sideOff = (m - (emberCount - 1) * 0.5) * 0.55;
+          const lobAng = e.strikeAngle + sideOff;
+          const baseDist = cTgt ? clamp(Math.hypot(cTgt.x - ox, cTgt.y - oy), 110, 280) : 185;
+          const tx = clamp(ox + Math.cos(lobAng) * baseDist, nctx.arena.wallPad + 48, nctx.arena.w - nctx.arena.wallPad - 48);
+          const ty = clamp(oy + Math.sin(lobAng) * baseDist, nctx.arena.wallPad + 48, nctx.arena.h - nctx.arena.wallPad - 48);
+          nctx.state.mortars.push({
+            startX: ox,
+            startY: oy - 10,
+            x: ox,
+            y: oy - 10,
+            targetX: tx,
+            targetY: ty,
+            z: 14,
+            elapsed: -m * 0.10,
+            duration: 0.88,
+            blastRadius: 44,
+            playerDamage: 22,
+            enemyDamage: 0,
+            hazardRadius: 36,
+            hazardLife: 2.4,
+            hazardTickDamage: 8,
+            owner: e,
+            droppedOnDeath: false,
+            mortarKind: 'censer_ember'
+          });
+        }
+        for (const side of [-1, 1]) {
+          const eang = e.strikeAngle + side * 0.28;
+          nctx.state.projectiles.push({
+            kind: 'orb',
+            subKind: 'ember_cluster',
+            tier: 'standard',
+            friendly: false,
+            owner: e,
+            x: ox + Math.cos(eang) * 20,
+            y: oy + Math.sin(eang) * 20,
+            vx: Math.cos(eang) * 210,
+            vy: Math.sin(eang) * 210,
+            angle: eang,
+            radius: 9,
+            damage: 18,
+            life: 1.55,
+            maxLife: 1.55
+          });
         }
 
         nctx.addShake(3.2);
@@ -6369,11 +6463,15 @@ const bossWardenHandler = {
         for (let k = 0; k < spokes; k++) {
           const ang = b.curtainAngle + (k * TAU) / spokes;
           const isHeavySpoke = k % 2 === 0;
+          const isRicSpoke = Boolean(b.enraged && !isHeavySpoke && k % 3 === 0);
           nctx.state.projectiles.push({
             kind: isHeavySpoke ? 'boss_wave' : 'orb',
+            subKind: isHeavySpoke ? 'boss_crescent' : isRicSpoke ? 'ricochet_shard' : 'boss_orb',
             tier: isHeavySpoke ? 'heavy' : 'standard',
             friendly: false,
             owner: b,
+            bounces: isRicSpoke ? 1 : 0,
+            curveRate: b.enraged && !isHeavySpoke && !isRicSpoke ? 0.22 : 0,
             x: b.x + Math.cos(ang) * 28,
             y: b.y + Math.sin(ang) * 28,
             vx: Math.cos(ang) * (isHeavySpoke ? 250 : 285),
@@ -6692,6 +6790,7 @@ const bossArchonHandler = {
           const ang = b.curtainAngle + (k * TAU) / 4;
           nctx.state.projectiles.push({
             kind: 'orb',
+            subKind: 'boss_hex_sigil',
             tier: isAmberRing ? 'heavy' : 'standard',
             friendly: false,
             owner: b,
@@ -8657,13 +8756,17 @@ const midbossGatekeeperHandler = {
           0.46
         );
 
-        for (let k = 0; k < 6; k++) {
-          const ang = b.guardAngle + (k * TAU) / 6;
+        const ringCount = b.enraged ? 8 : 6;
+        for (let k = 0; k < ringCount; k++) {
+          const ang = b.guardAngle + (k * TAU) / ringCount;
+          const isRic = Boolean(b.enraged && k % 2 === 1);
           nctx.state.projectiles.push({
             kind: 'orb',
+            subKind: isRic ? 'ricochet_shard' : 'boss_orb',
             tier: 'standard',
             friendly: false,
             owner: b,
+            bounces: isRic ? 1 : 0,
             x: b.lockX + Math.cos(ang) * 24,
             y: b.lockY + Math.sin(ang) * 24,
             vx: Math.cos(ang) * 255,
@@ -8671,8 +8774,8 @@ const midbossGatekeeperHandler = {
             angle: ang,
             radius: 10,
             damage: 22,
-            life: 2.6,
-            maxLife: 2.6
+            life: isRic ? 3.0 : 2.6,
+            maxLife: isRic ? 3.0 : 2.6
           });
         }
       }
@@ -8881,6 +8984,7 @@ const midbossPriorHandler = {
           const isAmber = (k + b.boltTick) % 2 === 0;
           nctx.state.projectiles.push({
             kind: 'orb',
+            subKind: 'boss_hex_sigil',
             tier: isAmber ? 'heavy' : 'standard',
             friendly: false,
             owner: b,
@@ -9530,7 +9634,8 @@ const midbossInquisitorHandler = {
           );
           nctx.state.projectiles.push({
             kind: 'boss_wave',
-            subKind: 'inquisitor_bolt',
+            subKind: 'crossbow_bolt',
+            bounces: b.enraged ? 1 : 0,
             tier: 'heavy',
             pierce: false,
             friendly: false,
