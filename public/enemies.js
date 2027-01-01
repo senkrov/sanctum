@@ -11952,5 +11952,263 @@ export function drawEnemyExtraVfx(ctx, g) {
     if (handler && typeof handler.drawExtraVfx === 'function') {
       handler.drawExtraVfx(nctx, e, canvasCtx);
     }
+
+    // 8. Crisp Pixel Charge-Up Animations, Parry-Timing White Flash, Phase Roar & Punish Indicator
+    drawPixelChargeUpVfx(canvasCtx, e, time);
   }
 }
+
+// Crisp pixel-art charge-up & windup animations matching public/projectiles.js palette
+// (dark #09070b outlines, integer pixel grid, no gradients/glows/blur)
+function drawPixelStarGlint(g, cx, cy, armLen, coreCol, rimCol) {
+  const ix = Math.round(cx);
+  const iy = Math.round(cy);
+  const a = Math.max(2, Math.round(armLen));
+  // Dark pixel outline cross
+  g.fillStyle = '#09070b';
+  g.fillRect(ix - a - 1, iy - 2, (a + 1) * 2 + 1, 5);
+  g.fillRect(ix - 2, iy - a - 1, 5, (a + 1) * 2 + 1);
+  // Colored arms
+  g.fillStyle = rimCol;
+  g.fillRect(ix - a, iy - 1, a * 2 + 1, 3);
+  g.fillRect(ix - 1, iy - a, 3, a * 2 + 1);
+  // Bright pixel core
+  g.fillStyle = coreCol;
+  g.fillRect(ix - 1, iy - 1, 3, 3);
+}
+
+function drawPixelChargeUpVfx(g, e, time) {
+  // A. Boss/Warden Phase-Transition Invulnerable Roar Pixel Ring + Rune Shards
+  if ((e.phaseRoarTimer || 0) > 0) {
+    const prog = clamp(1 - e.phaseRoarTimer / 1.15, 0, 1);
+    const ix = Math.round(e.x);
+    const iy = Math.round(e.y - 6);
+    const r = Math.round(22 + prog * 68);
+    const col = (e.phase || 2) >= 3 ? '#c79bff' : '#f22038';
+    const hi = (e.phase || 2) >= 3 ? '#f8f4f4' : '#f4cc7a';
+    // Stepped pixel octagon ring (16 pixel dots on ring perimeter)
+    const steps = 16;
+    for (let k = 0; k < steps; k++) {
+      const ang = (k / steps) * TAU + prog * 1.6;
+      const px = Math.round(ix + Math.cos(ang) * r);
+      const py = Math.round(iy + Math.sin(ang) * r * 0.72);
+      g.fillStyle = '#09070b';
+      g.fillRect(px - 2, py - 2, 5, 5);
+      g.fillStyle = k % 2 === 0 ? hi : col;
+      g.fillRect(px - 1, py - 1, 3, 3);
+    }
+    // Floating pixel roar crown
+    const pulse = Math.floor(time * 16) % 2 === 0;
+    drawPixelStarGlint(g, ix, iy - (e.radius || 22) - 10, pulse ? 7 : 5, '#ffffff', hi);
+    return;
+  }
+
+  // B. Boss/Warden Punish Window Vulnerable Indicator (golden pixel stagger chevron + cracks)
+  if ((e.punishTimer || 0) > 0 && !e.dead) {
+    const ix = Math.round(e.x);
+    const iy = Math.round(e.y - (e.radius || 20) * 1.75 - 12);
+    const bob = Math.floor(time * 10) % 2 === 0 ? 0 : -2;
+    // Crisp dark-outlined golden pixel chevron pointing down ("PUNISH NOW")
+    g.fillStyle = '#09070b';
+    g.fillRect(ix - 8, iy + bob - 1, 17, 5);
+    g.fillRect(ix - 5, iy + bob + 3, 11, 4);
+    g.fillRect(ix - 2, iy + bob + 6, 5, 3);
+    g.fillStyle = '#f4cc7a';
+    g.fillRect(ix - 7, iy + bob, 15, 3);
+    g.fillRect(ix - 4, iy + bob + 3, 9, 2);
+    g.fillStyle = '#fff4d6';
+    g.fillRect(ix - 1, iy + bob + 5, 3, 2);
+    // Subtle pulsing ground vulnerability ticks
+    const gr = Math.round((e.radius || 22) + 6);
+    for (let k = 0; k < 4; k++) {
+      const a = k * (Math.PI * 0.5) + Math.PI * 0.25;
+      const gx = Math.round(e.x + Math.cos(a) * gr);
+      const gy = Math.round(e.y + 4 + Math.sin(a) * gr * 0.55);
+      g.fillStyle = '#09070b';
+      g.fillRect(gx - 2, gy - 2, 4, 4);
+      g.fillStyle = '#f4cc7a';
+      g.fillRect(gx - 1, gy - 1, 2, 2);
+    }
+  }
+
+  // C. Active Windup / Charge-Up Animations + Consistent ~100ms Pre-Release White Parry Flash
+  const st = String(e.aiState || '');
+  if (!st.includes('windup')) return;
+  const dur = e.windupDuration > 0 ? e.windupDuration : 0.6;
+  const rem = Math.max(0, e.aiTimer || 0);
+  if (rem <= 0) return;
+
+  const prog = clamp(1 - rem / dur, 0, 1);
+  const isParryFlash = rem <= 0.105; // Consistent ~100ms crisp white flash for learnable parry timing
+  const ang =
+    typeof e.strikeAngle === 'number' && !Number.isNaN(e.strikeAngle)
+      ? e.strikeAngle
+      : (e.facing || 1) >= 0
+      ? 0
+      : Math.PI;
+  const reach = (e.radius || 15) + 6;
+  const hx = Math.round(e.x + Math.cos(ang) * reach);
+  const hy = Math.round(e.y - 10 + Math.sin(ang) * (reach * 0.65));
+
+  const type = e.type;
+
+  // 1. Casters: Forming Pixel Sigil Glyph + Inward Pixel Sparks
+  if (
+    type === 'acolyte' ||
+    type === 'chanter' ||
+    type === 'boss_archon' ||
+    type === 'midboss_prior' ||
+    type === 'boss_sovereign'
+  ) {
+    const isViolet = type === 'chanter' || type === 'boss_archon' || type === 'boss_sovereign';
+    const colMid = isViolet ? '#8d54d9' : '#b81226';
+    const colHi = isViolet ? '#c79bff' : '#f22038';
+    const glyphR = Math.max(5, Math.round((1 - prog * 0.55) * (e.isBoss ? 22 : 13)));
+    // 4-point pixel diamond glyph corners snapping inward
+    for (let k = 0; k < 4; k++) {
+      const a = k * (Math.PI * 0.5) + prog * 1.1;
+      const gx = Math.round(hx + Math.cos(a) * glyphR);
+      const gy = Math.round(hy + Math.sin(a) * glyphR);
+      g.fillStyle = '#09070b';
+      g.fillRect(gx - 2, gy - 2, 5, 5);
+      g.fillStyle = prog > 0.6 ? colHi : colMid;
+      g.fillRect(gx - 1, gy - 1, 3, 3);
+    }
+    // Gathering pixel sparks spiraling into the sigil center
+    for (let s = 0; s < 4; s++) {
+      const sp = (prog * 1.8 + s * 0.25) % 1;
+      const sr = Math.round((1 - sp) * (e.isBoss ? 26 : 16));
+      const sa = s * (Math.PI * 0.5) + sp * 2.4;
+      const sx = Math.round(hx + Math.cos(sa) * sr);
+      const sy = Math.round(hy + Math.sin(sa) * sr);
+      g.fillStyle = '#09070b';
+      g.fillRect(sx - 1, sy - 1, 3, 3);
+      g.fillStyle = sp > 0.65 ? '#fff4d6' : colHi;
+      g.fillRect(sx, sy, 2, 2);
+    }
+  }
+  // 2. Crossbow: Crisp Bowstring Draw Tension + Steel Bolt Glint + Sight Ticks
+  else if (type === 'crossbow') {
+    const pull = Math.round(prog * 7);
+    const bx = Math.round(hx - Math.cos(ang) * (4 + pull));
+    const by = Math.round(hy - Math.sin(ang) * (4 + pull));
+    const px = -Math.sin(ang);
+    const py = Math.cos(ang);
+    // Bowstring draw line endpoints
+    const limb = 7;
+    const x1 = Math.round(hx + px * limb);
+    const y1 = Math.round(hy + py * limb);
+    const x2 = Math.round(hx - px * limb);
+    const y2 = Math.round(hy - py * limb);
+    g.save();
+    g.strokeStyle = '#09070b';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(x1, y1);
+    g.lineTo(bx, by);
+    g.lineTo(x2, y2);
+    g.stroke();
+    g.strokeStyle = prog > 0.7 ? '#fff4d6' : '#d0c8cc';
+    g.lineWidth = 1;
+    g.stroke();
+    g.restore();
+    // Steel bolt tip glint + 2 aim ticks
+    drawPixelStarGlint(g, hx, hy, 2 + Math.round(prog * 3), '#ffffff', '#ffd69c');
+    for (let t = 1; t <= 2; t++) {
+      const tx = Math.round(hx + Math.cos(ang) * (t * 22));
+      const ty = Math.round(hy + Math.sin(ang) * (t * 22));
+      g.fillStyle = '#09070b';
+      g.fillRect(tx - 1, ty - 1, 3, 3);
+      g.fillStyle = '#f22038';
+      g.fillRect(tx, ty, 2, 2);
+    }
+  }
+  // 3. Lancer & Sentinels: Lance Tip Glint + Dashed Pixel Ground Line
+  else if (type === 'lancer' || type === 'midboss_sentinels') {
+    const tipX = Math.round(e.x + Math.cos(ang) * (reach + 10));
+    const tipY = Math.round(e.y - 8 + Math.sin(ang) * (reach * 0.65));
+    // Crisp dashed pixel ground line along the charge lane
+    const lineLen = type === 'midboss_sentinels' ? 230 : 185;
+    const step = 14;
+    for (let d = 22; d < lineLen; d += step) {
+      const lx = Math.round(e.x + Math.cos(ang) * d);
+      const ly = Math.round(e.y + 4 + Math.sin(ang) * d);
+      g.fillStyle = '#09070b';
+      g.fillRect(lx - 2, ly - 2, 5, 5);
+      g.fillStyle = prog > 0.72 ? '#fff4d6' : '#f4cc7a';
+      g.fillRect(lx - 1, ly - 1, 3, 3);
+    }
+    // Lance tip 4-point pixel star glint
+    drawPixelStarGlint(g, tipX, tipY, 3 + Math.round(prog * 4), '#ffffff', '#f4cc7a');
+  }
+  // 4. Bomber: Held Pixel Bomb + Sputtering Hopping Fuse Spark
+  else if (type === 'bomber') {
+    const bx = Math.round(e.x + (e.facing || 1) * 7);
+    const by = Math.round(e.y - 24);
+    // Crisp dark-outlined pixel bomb orb
+    g.fillStyle = '#09070b';
+    g.fillRect(bx - 5, by - 5, 10, 10);
+    g.fillStyle = '#3a2d36';
+    g.fillRect(bx - 4, by - 4, 8, 8);
+    g.fillStyle = '#70606b';
+    g.fillRect(bx - 3, by - 3, 3, 3);
+    // Sputtering fuse spark hopping on integer grid
+    const tick = Math.floor(time * 22);
+    const fx = bx + 2 + ((tick % 3) - 1);
+    const fy = by - 6 - (tick % 2);
+    g.fillStyle = '#09070b';
+    g.fillRect(fx - 2, fy - 2, 5, 5);
+    g.fillStyle = tick % 2 === 0 ? '#ffd69c' : '#e86830';
+    g.fillRect(fx - 1, fy - 1, 3, 3);
+    g.fillStyle = '#ffffff';
+    g.fillRect(fx, fy, 1, 1);
+  }
+  // 5. Heavy & Fast Melee / Bosses: Gathering Pixel Sparks into Weapon + Weapon Glint
+  else {
+    const isHeavy =
+      type === 'executioner' ||
+      type === 'knight' ||
+      type === 'shieldbearer' ||
+      type === 'boss_warden' ||
+      type === 'boss_reaper' ||
+      type === 'midboss_gatekeeper' ||
+      type === 'midboss_inquisitor';
+    const rimCol = isHeavy ? '#f4cc7a' : type === 'wraith' ? '#c79bff' : '#f22038';
+    const sparkCount = e.isBoss ? 6 : 4;
+    const maxR = e.isBoss ? 28 : isHeavy ? 20 : 15;
+    for (let s = 0; s < sparkCount; s++) {
+      const sp = (prog * 1.6 + s / sparkCount) % 1;
+      const sr = Math.round((1 - sp) * maxR);
+      const sa = ang + (s - sparkCount * 0.5) * 0.7 + sp * 1.2;
+      const sx = Math.round(hx + Math.cos(sa) * sr);
+      const sy = Math.round(hy + Math.sin(sa) * sr);
+      g.fillStyle = '#09070b';
+      g.fillRect(sx - 1, sy - 1, 3, 3);
+      g.fillStyle = sp > 0.7 ? '#fff4d6' : rimCol;
+      g.fillRect(sx, sy, 2, 2);
+    }
+    if (prog > 0.45) {
+      drawPixelStarGlint(g, hx, hy, isHeavy ? 4 : 3, '#fff4d6', rimCol);
+    }
+  }
+
+  // Consistent ~100ms Pre-Release White Pixel Flash (learnable parry timing cue across all attacks)
+  if (isParryFlash) {
+    const flashArm = e.isBoss ? 9 : 6;
+    drawPixelStarGlint(g, hx, hy, flashArm, '#ffffff', '#fff4d6');
+    // Crisp white pixel ring corner brackets around strike point
+    const br = e.isBoss ? 12 : 8;
+    g.fillStyle = '#09070b';
+    g.fillRect(hx - br - 1, hy - br - 1, 4, 4);
+    g.fillRect(hx + br - 2, hy - br - 1, 4, 4);
+    g.fillRect(hx - br - 1, hy + br - 2, 4, 4);
+    g.fillRect(hx + br - 2, hy + br - 2, 4, 4);
+    g.fillStyle = '#ffffff';
+    g.fillRect(hx - br, hy - br, 2, 2);
+    g.fillRect(hx + br - 1, hy - br, 2, 2);
+    g.fillRect(hx - br, hy + br - 1, 2, 2);
+    g.fillRect(hx + br - 1, hy + br - 1, 2, 2);
+  }
+}
+
+
