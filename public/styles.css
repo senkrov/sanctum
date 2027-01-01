@@ -5507,3 +5507,16 @@ input,
   opacity: 0.52 !important;
   filter: saturate(0.25) !important;
 }
+/* Title tap-anywhere-to-start: background taps land on the gate canvas because
+ * .title-screen itself lets pointer events through. */
+#gate-canvas,
+#title-screen {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+#gate-canvas {
+  cursor: pointer;
+}
