@@ -5587,3 +5587,57 @@ input,
 #leaderboard-screen .lb-wave-zero {
   color: var(--muted);
 }
+
+/* ==========================================================================
+   POLISH PASS — COMMIT 2 (Combat Readability, Boss Bar, Wave Banner, Vignette)
+   ========================================================================== */
+
+/* #4: Damage flash uses a radial edge vignette, never a flat full-screen red wash */
+#flash-overlay {
+  opacity: 0;
+  transition: opacity 0.14s ease-out;
+}
+
+/* #9: Wider, crisper Boss HUD in original segmented pixel style */
+#boss-hud {
+  width: min(560px, 76vw) !important;
+  bottom: 18px !important;
+}
+#boss-hud .boss-name {
+  font-size: clamp(13px, calc(15px * var(--ui-scale)), 20px) !important;
+  color: #ffffff !important;
+  letter-spacing: 2px !important;
+  margin-bottom: 6px !important;
+  text-shadow:
+    2px 0 0 #050308, -2px 0 0 #050308,
+    0 2px 0 #050308, 0 -2px 0 #050308,
+    2px 2px 0 #050308 !important;
+}
+#boss-hud .boss-bar-track {
+  height: clamp(16px, calc(18px * var(--ui-scale)), 22px) !important;
+}
+body.touch-active #boss-hud,
+body.compact-vh #boss-hud {
+  width: min(360px, 68vw) !important;
+  bottom: 10px !important;
+}
+body.touch-active #boss-hud .boss-name,
+body.compact-vh #boss-hud .boss-name {
+  font-size: 11px !important;
+  margin-bottom: 4px !important;
+}
+body.touch-active #boss-hud .boss-bar-track,
+body.compact-vh #boss-hud .boss-bar-track {
+  height: 12px !important;
+}
+
+/* #18: Brighter, crisper wave banner with full pixel outline */
+#wave-banner .banner-sub {
+  font-size: clamp(18px, 3.2vw, 28px) !important;
+  color: #ffffff !important;
+  letter-spacing: 3px !important;
+  text-shadow:
+    2px 0 0 #050308, -2px 0 0 #050308,
+    0 2px 0 #050308, 0 -2px 0 #050308,
+    2px 2px 0 #050308, 0 4px 0 #700d20 !important;
+}

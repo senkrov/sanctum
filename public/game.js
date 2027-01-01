@@ -3009,6 +3009,7 @@ import {
     currentWaveIsBoss: false,
     currentWaveIsWarden: false,
     waveBannerTimer: 0,
+    deathPendingTimer: 0,
     pendingGroups: [],
     spawnRifts: [],
     waveClock: 0,
@@ -3649,6 +3650,7 @@ import {
     state.shakeX = 0;
     state.shakeY = 0;
     state.waveBannerTimer = 0;
+    state.deathPendingTimer = 0;
     state.parryAlertActive = false;
     state.lockedTarget = null;
     state._bossDropWaveLedger = null;
@@ -4657,7 +4659,8 @@ import {
           triggerHudHitJolt();
           subtleFlash(
             unblockable ? 'rgba(205, 48, 255, 0.36)' : 'rgba(210, 16, 40, 0.34)',
-            0.9
+            0.8,
+            clamp((amount || 20) / Math.max(1, target.maxHp || 100), 0.1, 1)
           );
           addShake(dmg >= 45 ? 6 : 5);
           addHitstop(dmg >= 45 ? 0.055 : 0.035);
@@ -5559,10 +5562,10 @@ import {
     }
 
     if (!kh.fading) {
-      const shouldFade = (kh.moved && kh.usedCombat && kh.elapsed >= 3.0) || kh.elapsed >= 7.0;
+      const shouldFade = ((kh.moved || kh.usedCombat) && kh.elapsed >= 1.8) || kh.elapsed >= 3.5;
       if (shouldFade) {
         kh.fading = true;
-        kh.fadeTimer = 0.45;
+        kh.fadeTimer = 0.4;
         ui.keycapOverlay?.classList.add('fading');
       }
     } else {
@@ -5583,6 +5586,7 @@ import {
     const showKeycaps = Boolean(
       isPlaying &&
         !state.coopMenuOpen &&
+        !isTouchEnvironment() &&
         state.waveIndex === 0 &&
         input.mode === 'keyboard' &&
         state.keycapHint.active &&
@@ -5612,7 +5616,7 @@ import {
     if (isCompactLandscape) {
       return { padX: 12, padY: 8 };
     }
-    const desktopPad = clamp(Math.round(Math.min(safeW, safeH) * 0.028), 28, 36);
+    const desktopPad = clamp(Math.round(Math.min(safeW, safeH) * 0.014), 10, 18);
     return { padX: desktopPad, padY: desktopPad };
   }
 
@@ -6366,6 +6370,7 @@ import {
 
   function openPauseMenu() {
     hidePauseConfirm();
+    clearKeycapHint();
     if (net.active) {
       state.coopMenuOpen = true;
       resetTouchInputs();
@@ -6487,7 +6492,7 @@ import {
       ui.bannerTitle.textContent = state.currentWaveTitle;
       ui.waveBanner.style.opacity = '1';
       ui.waveBanner.classList.remove('hidden');
-      state.waveBannerTimer = 1.0;
+      state.waveBannerTimer = 1.35;
       if (!hasMajorBoss && !hasWarden) ui.bossHud.classList.add('hidden');
 
       const partySize = getEffectivePartySize();
@@ -6754,14 +6759,9 @@ import {
   // --------------------------------------------------------------------------
   // 9. DAMAGE/HEAL-ONLY POP-UPS, PARTICLES & CO-OP COMBAT RESOLUTION
   // --------------------------------------------------------------------------
-  function triggerChromaJolt(angle = 0, px = 2, duration = 0.065) {
-    const cj = state.chromaJolt;
-    if (!cj) return;
-    cj.timer = Math.max(cj.timer || 0, duration);
-    cj.maxTimer = Math.max(0.01, duration);
-    cj.dirX = Math.cos(angle);
-    cj.dirY = Math.sin(angle);
-    cj.px = px;
+  function triggerChromaJolt() {
+    // Disabled to preserve crisp pixel-art sprite readability without RGB channel banding
+    if (state.chromaJolt) state.chromaJolt.timer = 0;
   }
 
   function addShake(amount) {
@@ -6844,14 +6844,20 @@ import {
     }
   }
 
-  function subtleFlash(color, opacity = 0.22) {
+  let flashClearTimer = null;
+  function subtleFlash(color, opacity = 0.22, dmgFrac = 0.25) {
     if (!ui.flash) return;
     if (userSettings.reduceMotion) return;
-    ui.flash.style.background = color;
-    ui.flash.style.opacity = String(opacity);
-    setTimeout(() => {
+    const isUnblockable = String(color).includes('205');
+    const scaled = clamp(0.22 + dmgFrac * 0.55, 0.24, 0.62);
+    const rgb = isUnblockable ? '195, 44, 245' : '210, 18, 42';
+    ui.flash.style.background = `radial-gradient(circle at center, transparent 54%, rgba(${rgb}, ${scaled.toFixed(2)}) 100%)`;
+    ui.flash.style.boxShadow = `inset 0 0 54px rgba(${rgb}, ${(scaled * 0.72).toFixed(2)})`;
+    ui.flash.style.opacity = String(clamp(opacity, 0.35, 0.85));
+    if (flashClearTimer) clearTimeout(flashClearTimer);
+    flashClearTimer = setTimeout(() => {
       if (ui.flash) ui.flash.style.opacity = '0';
-    }, 60);
+    }, 110);
   }
 
   const MAX_PARTICLES = 180;
@@ -7186,7 +7192,11 @@ import {
     sfx.hurt();
     if (targetPlayer === player) {
       triggerHudHitJolt();
-      subtleFlash(unblockable ? 'rgba(205, 48, 255, 0.36)' : 'rgba(210, 16, 40, 0.34)', 0.9);
+      subtleFlash(
+        unblockable ? 'rgba(205, 48, 255, 0.36)' : 'rgba(210, 16, 40, 0.34)',
+        0.8,
+        clamp(finalHpDmg / Math.max(1, targetPlayer.maxHp || 100), 0.1, 1)
+      );
     }
     addShake(finalHpDmg >= 45 ? 6 : 5);
     addHitstop(finalHpDmg >= 45 ? 0.065 : 0.045);
@@ -7251,8 +7261,24 @@ import {
           triggerHostPartyWipe();
           endRun();
         }
-      } else {
-        endRun();
+      } else if (state.deathPendingTimer <= 0) {
+        state.deathPendingTimer = 0.65;
+        sfx.playerDeath();
+        addHitstop(0.08);
+        addShake(7);
+        for (let i = 0; i < 22; i++) {
+          const a = (TAU * i) / 22 + rand(-0.18, 0.18);
+          const sp = rand(55, 190);
+          spawnParticle(
+            targetPlayer.x + rand(-4, 4),
+            targetPlayer.y - 10 + rand(-4, 4),
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 24,
+            i % 3 === 0 ? '#f2eadf' : '#e02443',
+            i % 4 === 0 ? 4 : 3,
+            rand(0.32, 0.62)
+          );
+        }
       }
     }
     return true;
@@ -8430,6 +8456,30 @@ import {
       }
     }
 
+    if (state.deathPendingTimer > 0) {
+      state.deathPendingTimer -= dt;
+      const slowDt = dt * 0.25;
+      for (let i = 0; i < state.particles.length; i++) {
+        const pt = state.particles[i];
+        if (!pt) continue;
+        pt.life -= dt;
+        pt.x += (pt.vx || 0) * dt;
+        pt.y += (pt.vy || 0) * dt;
+      }
+      state.particles = state.particles.filter((pt) => pt && pt.life > 0);
+      if (state.shake > 0) {
+        state.shakeX = Math.round(rand(-state.shake, state.shake));
+        state.shakeY = Math.round(rand(-state.shake, state.shake));
+        state.shake = Math.max(0, state.shake - dt * 28);
+      }
+      state.time += slowDt;
+      if (state.deathPendingTimer <= 0) {
+        state.deathPendingTimer = 0;
+        endRun(true);
+      }
+      return;
+    }
+
     if (state.waveBannerTimer > 0) {
       state.waveBannerTimer -= dt;
       if (state.waveBannerTimer <= 0) {
@@ -9540,10 +9590,11 @@ import {
   // --------------------------------------------------------------------------
   // 13. END SCREEN (FALLEN / PARTY FALLEN) & ENDLESS HUD UPDATES
   // --------------------------------------------------------------------------
-  function endRun() {
+  function endRun(alreadyPlayedDeathSfx = false) {
     state.mode = 'gameover';
+    state.deathPendingTimer = 0;
     state.coopMenuOpen = false;
-    sfx.playerDeath();
+    if (!alreadyPlayedDeathSfx) sfx.playerDeath();
     sfx.gameOver();
     music.playGameOverStinger();
     clearHudIntro();
@@ -11417,19 +11468,19 @@ import {
     const iy = Math.round(p.y);
     const zOff = Math.round(p.z || 0);
     const spr = atlas.frames.health_drops?.[isLarge ? 1 : 0];
-    const drawSize = isLarge ? 56 : 46;
+    const drawSize = isLarge ? 60 : 44;
     const half = drawSize >> 1;
 
     ctx.save();
     // Crisp floor shadow (shrinks slightly while hopping)
     const shScale = clamp(1 - zOff / 48, 0.55, 1);
-    drawPixelShadow(ix, iy + 7, Math.round((isLarge ? 14 : 10) * shScale), Math.round((isLarge ? 6 : 4) * shScale));
+    drawPixelShadow(ix, iy + 7, Math.round((isLarge ? 16 : 9) * shScale), Math.round((isLarge ? 7 : 4) * shScale));
 
-    // Subtle ground aura so potions remain readable in dense fights
-    ctx.strokeStyle = isLarge ? 'rgba(244, 204, 122, 0.48)' : 'rgba(255, 79, 109, 0.36)';
-    ctx.lineWidth = isLarge ? 2 : 1.5;
+    // Distinct ground ring: gold double-accent for Large, crimson for Small
+    ctx.strokeStyle = isLarge ? 'rgba(244, 204, 122, 0.78)' : 'rgba(255, 79, 109, 0.52)';
+    ctx.lineWidth = isLarge ? 2.5 : 1.5;
     ctx.beginPath();
-    ctx.ellipse(ix, iy + 6, isLarge ? 15 : 11, isLarge ? 6 : 4.5, 0, 0, TAU);
+    ctx.ellipse(ix, iy + 6, isLarge ? 17 : 10, isLarge ? 7 : 4, 0, 0, TAU);
     ctx.stroke();
 
     if (spr) {
@@ -11437,24 +11488,28 @@ import {
       ctx.drawImage(spr, ix - half, iy - drawSize + 10 - zOff, drawSize, drawSize);
     }
 
-    // Subtle periodic pixel glint sparkle on the flask
+    // Periodic pixel glint sparkle on the flask (brighter gold on Large)
     const glintPhase = (state.time * 2.2 + (p.bobSeed || 0)) % 3.2;
-    if (glintPhase < 0.36) {
-      const gx = ix + (isLarge ? 7 : 5);
-      const gy = iy - (isLarge ? 26 : 20) - zOff;
-      ctx.fillStyle = isLarge ? '#fff2f4' : '#ffe6ea';
+    if (glintPhase < 0.42) {
+      const gx = ix + (isLarge ? 8 : 5);
+      const gy = iy - (isLarge ? 28 : 19) - zOff;
+      ctx.fillStyle = isLarge ? '#ffe9a8' : '#ffe6ea';
       ctx.fillRect(gx - 1, gy - 4, 2, 8);
       ctx.fillRect(gx - 4, gy - 1, 8, 2);
     }
 
-    // Clean crisp floor tag
+    // Crisp outlined floor tag
     const labelText = isLarge ? 'FULL' : '+25';
-    ctx.font = '8px "SanctumPixel", monospace';
+    const labelY = iy - drawSize + 8 - zOff;
+    ctx.font = isLarge ? '10px "SanctumPixel", monospace' : '9px "SanctumPixel", monospace';
     ctx.textAlign = 'center';
     ctx.fillStyle = '#09070b';
-    ctx.fillText(labelText, ix + 1, iy - drawSize + 9 - zOff + 1);
-    ctx.fillStyle = isLarge ? '#f4cc7a' : '#ff6b86';
-    ctx.fillText(labelText, ix, iy - drawSize + 9 - zOff);
+    ctx.fillText(labelText, ix - 1, labelY);
+    ctx.fillText(labelText, ix + 1, labelY);
+    ctx.fillText(labelText, ix, labelY - 1);
+    ctx.fillText(labelText, ix, labelY + 1);
+    ctx.fillStyle = isLarge ? '#ffe08a' : '#ff8ca0';
+    ctx.fillText(labelText, ix, labelY);
     ctx.restore();
   }
 
@@ -11847,6 +11902,21 @@ import {
       idx = Math.floor((pl.animTime || 0) * 13) % 6;
     }
 
+    // Crisp ground separation ring so player stays legible over bosses & dense projectiles
+    if (pl === player && (state.currentWaveIsBoss || state.currentWaveIsWarden)) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(5, 3, 8, 0.85)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.ellipse(ix, iy + 6, 15, 7, 0, 0, TAU);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(242, 234, 223, 0.72)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(ix, iy + 6, 15, 7, 0, 0, TAU);
+      ctx.stroke();
+      ctx.restore();
+    }
     const spr = atlas.getPlayerSprite(slot, group, idx, pl.hurtFlash > 0);
     const alpha =
       pl.iframes > 0 && pl.dashTimer <= 0 && Math.floor(state.time * 22) % 2 === 0 ? 0.6 : 1;
