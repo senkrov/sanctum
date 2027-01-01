@@ -3206,7 +3206,7 @@ import {
 
   function setLobbyRoomHint(message = '', kind = '') {
     if (!ui.lobbyRoomHint) return;
-    if (!message || kind !== 'error') {
+    if (!message) {
       ui.lobbyRoomHint.textContent = '';
       ui.lobbyRoomHint.className = 'lobby-room-hint hidden';
       return;
@@ -4677,7 +4677,7 @@ import {
           subtleFlash(
             unblockable ? 'rgba(205, 48, 255, 0.36)' : 'rgba(210, 16, 40, 0.34)',
             0.8,
-            clamp((amount || 20) / Math.max(1, target.maxHp || 100), 0.1, 1)
+            clamp((dmg || 20) / Math.max(1, target.maxHp || 100), 0.1, 1)
           );
           addShake(dmg >= 45 ? 6 : 5);
           addHitstop(dmg >= 45 ? 0.055 : 0.035);
@@ -7287,19 +7287,8 @@ import {
         sfx.playerDeath();
         addHitstop(0.08);
         addShake(7);
-        for (let i = 0; i < 22; i++) {
-          const a = (TAU * i) / 22 + rand(-0.18, 0.18);
-          const sp = rand(55, 190);
-          spawnParticle(
-            targetPlayer.x + rand(-4, 4),
-            targetPlayer.y - 10 + rand(-4, 4),
-            Math.cos(a) * sp,
-            Math.sin(a) * sp - 24,
-            i % 3 === 0 ? '#f2eadf' : '#e02443',
-            i % 4 === 0 ? 4 : 3,
-            rand(0.32, 0.62)
-          );
-        }
+        spawnPixels(targetPlayer.x, targetPlayer.y - 10, 22, '#e02443', 190);
+        spawnPixels(targetPlayer.x, targetPlayer.y - 10, 10, '#f2eadf', 130);
       }
     }
     return true;

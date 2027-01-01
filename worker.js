@@ -93,6 +93,7 @@ function sanitizeInboundPlayerState(incoming, slot, allowVitals = false) {
   if (mvy !== null) out.moveVelY = mvy;
 
   if (incoming.facing !== undefined) out.facing = Number(incoming.facing) < 0 ? -1 : 1;
+  if (incoming.inMenu !== undefined) out.inMenu = Boolean(incoming.inMenu);
   const aimAngle = clampFinite(incoming.aimAngle, -16, 16);
   const lastMoveAngle = clampFinite(incoming.lastMoveAngle, -16, 16);
   if (aimAngle !== null) out.aimAngle = aimAngle;
