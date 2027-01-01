@@ -4341,6 +4341,10 @@ import {
         cur.subKind = sp.subKind || '';
         cur.friendly = Boolean(sp.friendly);
         cur.deflected = Boolean(sp.deflected);
+        if (sp.netId && state.projOutcomes && state.projOutcomes.get(sp.netId) === 'parry') {
+          cur.friendly = true;
+          cur.deflected = true;
+        }
         if (sp.os != null) cur.ownerSlot = sp.os;
         cur.bounces = sp.bn || 0;
         cur.unblockable = Boolean(sp.unblockable);
@@ -4732,6 +4736,11 @@ import {
       case 'player_damaged': {
         const target = findPlayerBySlotOrClientId(msg.targetSlot, msg.targetClientId);
         if (!target) break;
+        if (msg.projNetId && state.projOutcomes) {
+          const prior = state.projOutcomes.get(msg.projNetId);
+          if (prior === 'parry' || prior === 'guard') break; // stale damage for a shot already resolved safely
+        }
+        if (msg.projNetId) target._hurtProjId = msg.projNetId;
         const dmg = Math.max(1, Math.round(Number(msg.dmg) || 1));
         const unblockable = Boolean(msg.unblockable);
         if (typeof msg.maxHp === 'number') target.maxHp = msg.maxHp;
@@ -4823,6 +4832,35 @@ import {
           sfx.shieldBlock(Boolean(msg.heavy));
           if (target === player) addShake(msg.heavy ? 3 : 1.5);
           spawnPixels(target.x, target.y - 6, msg.heavy ? 9 : 5, getShieldBubbleColor(target), 165);
+        }
+        break;
+      }
+
+      case 'proj_outcome': {
+        if (net.isHost) break;
+        const id = msg.projNetId;
+        if (!id) break;
+        if (!state.projOutcomes) state.projOutcomes = new Map();
+        const outcome = String(msg.outcome || '');
+        state.projOutcomes.set(id, outcome);
+        if (state.projOutcomes.size > 256) {
+          const first = state.projOutcomes.keys().next().value;
+          state.projOutcomes.delete(first);
+        }
+        const target = findPlayerBySlotOrClientId(msg.targetSlot, msg.targetClientId);
+        const proj = state.projectiles.find((pr) => pr && pr.netId === id);
+        if (outcome === 'parry' || outcome === 'guard') {
+          // A parry/guard never hurts: cancel any hurt flash/HP dip shown for this id.
+          if (target && target._hurtProjId === id) {
+            target.hurtFlash = 0;
+            target._hurtProjId = null;
+            if (typeof msg.hp === 'number' && msg.hp > target.hp) target.hp = msg.hp;
+          }
+          if (proj && outcome === 'parry' && !proj.deflected) {
+            proj.friendly = true;
+            proj.deflected = true;
+            if (msg.targetSlot != null) proj.ownerSlot = msg.targetSlot;
+          }
         }
         break;
       }
@@ -7029,6 +7067,8 @@ import {
   const PARRY_WINDOW = 0.125;
   // After a whiffed parry (window closed with nothing parried) no new parry for 300ms.
   const PARRY_WHIFF_RECOVERY = 0.3;
+  // Guard break: shield shatters, the hit lands in full, no guard/parry for 300ms.
+  const GUARD_BREAK_STUN = 0.3;
   // Co-op latency allowance for a guest's parry: RTT/2, capped at 60ms.
   const PARRY_LAG_COMP_CAP = 0.06;
 
@@ -7045,6 +7085,13 @@ import {
 
   function parryLagAllowance(pl) {
     return Math.min(PARRY_LAG_COMP_CAP, parryPeerHalfRtt(pl));
+  }
+
+  // How long a guest-targeted projectile outcome is held: the estimated one-way delay,
+  // at least the credit allowance, capped at 200ms. The outcome is decided once, at the end.
+  function parryPendingHold(pl) {
+    if (!net.active || !net.isHost || !pl || pl === player) return 0;
+    return Math.min(0.2, Math.max(parryPeerHalfRtt(pl), parryLagAllowance(pl)));
   }
 
   // allowance = credited RTT/2 (capped). halfRtt = estimated one-way delay.
@@ -7100,12 +7147,17 @@ import {
     pl.shieldHoldElapsed = 0;
     pl.shieldPowerWindow = 0;
     pl.shieldEndurance = 0;
-    pl.shieldLockoutTimer = 4.0;
+    pl.shieldLockoutTimer = GUARD_BREAK_STUN;
+    pl.parryRecovery = Math.max(pl.parryRecovery || 0, GUARD_BREAK_STUN);
     pl.shieldRegenDelay = 0;
-    sfx.shieldBreak();
+    sfx.guardBreak ? sfx.guardBreak() : sfx.shieldBreak();
     addShake(5);
-    spawnPixels(pl.x, pl.y - 6, 16, '#7df4ff', 225);
-    spawnPixels(pl.x, pl.y - 6, 10, '#ff4f6d', 185);
+    // Crisp pixel shards: 8 axis/diagonal splinters plus a short square ring.
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      spawnPixels(pl.x + Math.cos(a) * 10, pl.y - 6 + Math.sin(a) * 10, 2, i % 2 ? '#dffcff' : '#7df4ff', 230, a, 0.12);
+    }
+    spawnPixels(pl.x, pl.y - 6, 8, '#ff4f6d', 150);
     state.shockwaves.push({
       x: pl.x,
       y: pl.y - 6,
@@ -7286,7 +7338,7 @@ import {
           targetSlot: targetPlayer.slot,
           endurance: 0,
           broken: true,
-          lockout: 4.0,
+          lockout: GUARD_BREAK_STUN,
           heavy: true,
           x: round1(targetPlayer.x),
           y: round1(targetPlayer.y)
@@ -7298,9 +7350,31 @@ import {
     //    spilling any excess leftover damage straight into HP with a 4.0s lockout!
     let hpDamage = amount;
     if (canShield && targetPlayer.shieldActive && targetPlayer.shieldEndurance > 0) {
-      const absorbed = Math.min(targetPlayer.shieldEndurance, amount);
-      const spillover = Math.max(0, amount - absorbed);
-      targetPlayer.shieldEndurance = Math.max(0, targetPlayer.shieldEndurance - amount);
+      const guardCost = Math.max(0, amount);
+      // Holding the guard drains stamina earlier in the same frame; judge the cost against
+      // the stamina the player had before this frame's drain so an exact-cost guard holds.
+      const stamForCost =
+        targetPlayer._stamPreDrainAt === state.time && targetPlayer._stamPreDrain > targetPlayer.shieldEndurance
+          ? targetPlayer._stamPreDrain
+          : targetPlayer.shieldEndurance;
+      if (stamForCost < guardCost) {
+        // Guard break: stamina can't pay the full cost, so the guard shatters and the FULL hit lands.
+        targetPlayer.shieldEndurance = 0;
+        breakPlayerShield(targetPlayer);
+        if (net.active && net.isHost) {
+          net.sendCombatEvent('player_shield_hit', {
+            targetSlot: targetPlayer.slot,
+            endurance: 0,
+            broken: true,
+            lockout: GUARD_BREAK_STUN,
+            heavy: true,
+            x: round1(targetPlayer.x),
+            y: round1(targetPlayer.y)
+          });
+        }
+        // fall through to HP damage with the full amount (no partial absorption)
+      } else {
+      targetPlayer.shieldEndurance = Math.max(0, targetPlayer.shieldEndurance - guardCost);
       targetPlayer.shieldHitFlash = 0.14;
       targetPlayer.shieldRegenDelay = 0.65;
 
@@ -7316,23 +7390,21 @@ import {
       }
 
       if (targetPlayer.shieldEndurance <= 0) {
+        // Paid exactly: fully absorbed, but the guard is spent and shatters.
         breakPlayerShield(targetPlayer);
         if (net.active && net.isHost) {
           net.sendCombatEvent('player_shield_hit', {
             targetSlot: targetPlayer.slot,
             endurance: 0,
             broken: true,
-            lockout: 4.0,
+            lockout: GUARD_BREAK_STUN,
             heavy: true,
             x: round1(targetPlayer.x),
             y: round1(targetPlayer.y)
           });
         }
-        if (spillover <= 0) {
-          targetPlayer.iframes = Math.max(targetPlayer.iframes, 0.25);
-          return false;
-        }
-        hpDamage = spillover;
+        targetPlayer.iframes = Math.max(targetPlayer.iframes, 0.25);
+        return false;
       } else {
         const col = getShieldBubbleColor(targetPlayer);
         sfx.shieldBlock(amount >= 40);
@@ -7357,6 +7429,7 @@ import {
           });
         }
         return false;
+      }
       }
     }
 
@@ -7414,6 +7487,7 @@ import {
     if (net.active && net.isHost) {
       net.sendCombatEvent('player_damaged', {
         targetSlot: targetPlayer.slot,
+        projNetId: targetPlayer._damageProjNetId || null,
         dmg: finalHpDmg,
         hp: targetPlayer.hp,
         maxHp: targetPlayer.maxHp,
@@ -7851,14 +7925,36 @@ import {
     const nearOwner =
       p.owner && !p.owner.dead && Math.hypot(p.owner.x - pl.x, p.owner.y - pl.y) <= 145 ? p.owner : null;
     triggerPerfectParry(pl, p.x, p.y, nearOwner);
+    sendProjectileOutcome(p, pl, 'parry');
+  }
+
+  let localProjOutcomeCounter = 0;
+  function projectileNetId(p) {
+    if (!p.netId) p.netId = 'pr_local_' + (++localProjOutcomeCounter);
+    return p.netId;
+  }
+
+  // Host -> guests: authoritative per-projectile outcome so guests only ever display
+  // what the host decided (parry / guard / break / hit), keyed by projectile id.
+  function sendProjectileOutcome(p, pl, outcome) {
+    if (!net.active || !net.isHost || !p) return;
+    net.sendCombatEvent('proj_outcome', {
+      projNetId: projectileNetId(p),
+      targetSlot: pl ? pl.slot : null,
+      outcome,
+      hp: pl ? Math.round(pl.hp) : null,
+      endurance: pl ? Math.round(pl.shieldEndurance) : null
+    });
   }
 
   function commitProjectileHit(p, pl, viaBubble) {
     p._pendingHit = null;
     p.dead = true;
+    projectileNetId(p);
     const hpBefore = pl.hp;
     const endBefore = pl.shieldEndurance;
     const downedBefore = Boolean(pl.downed);
+    pl._damageProjNetId = p.netId;
     if (viaBubble) {
       damagePlayer(pl, p.damage, p.x, p.y, { canParry: false, canShield: true, unblockable: false });
     } else {
@@ -7868,6 +7964,7 @@ import {
         unblockable: Boolean(p.unblockable)
       });
     }
+    pl._damageProjNetId = null;
     if (net.active && net.isHost && pl !== player) {
       if (!Array.isArray(state.parryHitLog)) state.parryHitLog = [];
       state.parryHitLog.push({
@@ -7882,6 +7979,11 @@ import {
       });
       if (state.parryHitLog.length > 32) state.parryHitLog.shift();
     }
+    const broke = endBefore > 0 && pl.shieldEndurance <= 0 && !pl.shieldActive && viaBubble;
+    let outcome = 'hit';
+    if (pl.hp < hpBefore) outcome = broke ? 'break' : 'hit';
+    else if (pl.shieldEndurance < endBefore - 1) outcome = broke ? 'break' : 'guard';
+    sendProjectileOutcome(p, pl, outcome);
   }
 
   function resolveEnemyProjectileVsPlayer(p, pl) {
@@ -7903,7 +8005,7 @@ import {
 
     // Co-op guest latency: hold the outcome briefly so a parry pressed in time on the
     // guest (arriving up to RTT/2 later, capped) can still win. Never both outcomes.
-    const hold = net.active && net.isHost && pl !== player ? parryLagAllowance(pl) : 0;
+    const hold = net.active && net.isHost && pl !== player ? parryPendingHold(pl) : 0;
     if (hold > 0 && canDeflectShot && (pl.parryRecovery || 0) <= 0) {
       p._pendingHit = { pl, t: state.time, until: state.time + hold, viaBubble: bubbleContact };
       return true;
@@ -7924,43 +8026,7 @@ import {
         reflectProjectileFromParry(p, pl);
       }
     }
-    // Late-arriving press: undo a just-committed hit if contact fell inside
-    // [press, press + window + allowance] on the host clock.
-    if (!Array.isArray(state.parryHitLog) || !(pl.parryOpenedAt >= 0)) return;
-    const start = pl.parryOpenedAt - 0.017;
-    const end = pl.parryOpenedAt + PARRY_WINDOW + (pl.parryAllowBonus || 0) + 0.001;
-    for (let i = state.parryHitLog.length - 1; i >= 0; i--) {
-      const h = state.parryHitLog[i];
-      if (!h || h.pl !== pl || h.undone) continue;
-      if (h.t < start || h.t > end) continue;
-      if (!parryWindowOpen(pl) && !(pl.shieldActive && pl.parryAttemptOpen)) continue;
-      if (pl.downed && !h.downedBefore) {
-        // Don't resurrect edge cases beyond restoring the pre-hit state.
-      }
-      pl.hp = Math.max(pl.hp, h.hpBefore);
-      if (h.downedBefore === false && pl.downed) {
-        pl.downed = false;
-        pl.reviveProgress = 0;
-      }
-      pl.shieldEndurance = Math.max(pl.shieldEndurance, h.endBefore);
-      pl.hurtFlash = 0;
-      h.undone = true;
-      const p = h.p;
-      if (p && !p.friendly) {
-        if (p.dead || !state.projectiles.includes(p)) {
-          p.dead = false;
-          if (!state.projectiles.includes(p)) state.projectiles.push(p);
-        }
-        reflectProjectileFromParry(p, pl);
-      }
-      if (net.active && net.isHost) {
-        net.sendCombatEvent('player_parry_undo', {
-          targetSlot: pl.slot,
-          hp: pl.hp,
-          endurance: Math.round(pl.shieldEndurance)
-        });
-      }
-    }
+    // No undo path: outcomes are held until any credited late press has arrived, then decided once.
   }
 
   function tickPendingParryHits() {
@@ -8605,6 +8671,8 @@ import {
         pl.shieldPowerWindow = Math.max(0, pl.shieldPowerWindow - dt);
         if (pl.shieldPowerWindow <= 0) closeParryAttempt(pl, true);
       } else {
+        pl._stamPreDrain = pl.shieldEndurance;
+        pl._stamPreDrainAt = state.time;
         pl.shieldEndurance = Math.max(0, pl.shieldEndurance - 14 * dt);
         if (pl.shieldEndurance <= 0) {
           breakPlayerShield(pl);
@@ -8950,6 +9018,8 @@ import {
             checkPeerMeleeParry(player);
           }
         } else {
+          player._stamPreDrain = player.shieldEndurance;
+          player._stamPreDrainAt = state.time;
           player.shieldEndurance = Math.max(0, player.shieldEndurance - 14 * dt);
           if (player.shieldEndurance <= 0) {
             breakPlayerShield(player);
@@ -8958,7 +9028,7 @@ import {
                 targetSlot: player.slot,
                 endurance: 0,
                 broken: true,
-                lockout: 4.0,
+                lockout: GUARD_BREAK_STUN,
                 heavy: false,
                 x: round1(player.x),
                 y: round1(player.y)
