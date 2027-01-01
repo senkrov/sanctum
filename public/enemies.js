@@ -2372,6 +2372,12 @@ export function spawnEnemy(ctx, type, pos = { x: 720, y: 200 }, opts = {}) {
     blinkDestX: spawnX,
     blinkDestY: spawnY,
     staggerTimer: 0,
+    steerVx: 0,
+    steerVy: 0,
+    gaitPhase: rand(0, TAU),
+    phaseRoarTimer: 0,
+    punishTimer: 0,
+    patternStep: 0,
     staggerImmuneTimer: 0,
     hurtFlash: 0,
     animTime: isBoss ? 0 : rand(0, 5),
@@ -2862,16 +2868,162 @@ export function handleEnemyDeathEffects(ctx, enemy) {
 // ----------------------------------------------------------------------------
 // 11. BASELINE CO-OP ARCHETYPE HANDLERS (OVERRIDABLE VIA registerArchetypeHandler)
 // ----------------------------------------------------------------------------
+// Per-archetype movement physics: acceleration, deceleration, mass (knockback & separation),
+// weighty knockback decay, and gait cadence (stride rhythm).
+const ARCHETYPE_PHYSICS = Object.freeze({
+  ghoul:               { accel: 760, decel: 920, mass: 0.72, kbDamp: 7.2,  gaitAmp: 0.14, gaitFreq: 10.5 },
+  acolyte:             { accel: 560, decel: 720, mass: 0.85, kbDamp: 7.8,  gaitAmp: 0.06, gaitFreq: 6.2 },
+  knight:              { accel: 480, decel: 660, mass: 1.45, kbDamp: 10.2, gaitAmp: 0.09, gaitFreq: 6.4 },
+  shieldbearer:        { accel: 380, decel: 580, mass: 1.95, kbDamp: 11.8, gaitAmp: 0.07, gaitFreq: 5.2 },
+  bomber:              { accel: 520, decel: 680, mass: 0.92, kbDamp: 8.2,  gaitAmp: 0.11, gaitFreq: 7.8 },
+  crossbow:            { accel: 540, decel: 700, mass: 0.90, kbDamp: 8.0,  gaitAmp: 0.07, gaitFreq: 6.8 },
+  wraith:              { accel: 820, decel: 620, mass: 0.78, kbDamp: 6.8,  gaitAmp: 0.04, gaitFreq: 4.5 },
+  flagellant:          { accel: 840, decel: 880, mass: 0.86, kbDamp: 7.5,  gaitAmp: 0.16, gaitFreq: 11.4 },
+  chanter:             { accel: 500, decel: 680, mass: 0.95, kbDamp: 8.4,  gaitAmp: 0.05, gaitFreq: 5.6 },
+  lancer:              { accel: 620, decel: 720, mass: 1.38, kbDamp: 9.8,  gaitAmp: 0.10, gaitFreq: 7.6 },
+  censer:              { accel: 440, decel: 620, mass: 1.30, kbDamp: 9.6,  gaitAmp: 0.08, gaitFreq: 5.8 },
+  executioner:         { accel: 330, decel: 540, mass: 2.15, kbDamp: 12.2, gaitAmp: 0.12, gaitFreq: 4.6 },
+  midboss_gatekeeper:  { accel: 440, decel: 620, mass: 3.4,  kbDamp: 13.0, gaitAmp: 0.08, gaitFreq: 5.4 },
+  midboss_prior:       { accel: 480, decel: 640, mass: 3.0,  kbDamp: 12.5, gaitAmp: 0.05, gaitFreq: 5.0 },
+  midboss_sentinels:   { accel: 560, decel: 680, mass: 3.1,  kbDamp: 12.6, gaitAmp: 0.09, gaitFreq: 6.8 },
+  midboss_inquisitor:  { accel: 460, decel: 620, mass: 3.3,  kbDamp: 12.8, gaitAmp: 0.07, gaitFreq: 5.6 },
+  midboss_crimson_hand:{ accel: 580, decel: 700, mass: 3.2,  kbDamp: 12.8, gaitAmp: 0.09, gaitFreq: 7.0 },
+  boss_warden:         { accel: 420, decel: 600, mass: 5.2,  kbDamp: 14.0, gaitAmp: 0.08, gaitFreq: 4.8 },
+  boss_archon:         { accel: 500, decel: 640, mass: 4.8,  kbDamp: 13.6, gaitAmp: 0.04, gaitFreq: 4.4 },
+  boss_twinblade:      { accel: 760, decel: 780, mass: 4.5,  kbDamp: 13.2, gaitAmp: 0.09, gaitFreq: 8.2 },
+  boss_reaper:         { accel: 480, decel: 620, mass: 5.0,  kbDamp: 13.8, gaitAmp: 0.07, gaitFreq: 5.2 },
+  boss_sovereign:      { accel: 520, decel: 660, mass: 5.6,  kbDamp: 14.4, gaitAmp: 0.04, gaitFreq: 4.2 }
+});
+
+const DEFAULT_PHYSICS = Object.freeze({
+  accel: 540,
+  decel: 700,
+  mass: 1.0,
+  kbDamp: 8.5,
+  gaitAmp: 0.08,
+  gaitFreq: 7.0
+});
+
+function getArchetypePhysics(e) {
+  return ARCHETYPE_PHYSICS[e.type] || DEFAULT_PHYSICS;
+}
+
+// Smooth steering with acceleration/deceleration, pillar lookahead avoidance, and per-archetype gait cadence.
+// Zero per-frame heap allocations.
+function steerMoveEntity(enemy, desiredVx, desiredVy, dt, arena = DEFAULT_ARENA, maxSpeedOverride = 0) {
+  const phys = getArchetypePhysics(enemy);
+  const effArena = arena || DEFAULT_ARENA;
+  const desSpeed = Math.hypot(desiredVx, desiredVy);
+
+  let adjVx = desiredVx;
+  let adjVy = desiredVy;
+
+  // Pillar lookahead avoidance whisker so enemies arc smoothly around stone pillars instead of scraping
+  if (desSpeed > 6 && (enemy.z || 0) <= 20) {
+    const ux = desiredVx / desSpeed;
+    const uy = desiredVy / desSpeed;
+    const r = enemy.radius || 15;
+    const lookAhead = r + 38;
+    const pillars = effArena.pillars || DEFAULT_ARENA.pillars;
+    let avoidX = 0;
+    let avoidY = 0;
+    for (let i = 0; i < pillars.length; i++) {
+      const pil = pillars[i];
+      const toPx = pil.x - enemy.x;
+      const toPy = pil.y - enemy.y;
+      const proj = toPx * ux + toPy * uy;
+      if (proj < -pil.r || proj > lookAhead + pil.r) continue;
+      const perpX = toPx - ux * proj;
+      const perpY = toPy - uy * proj;
+      const perpD = Math.hypot(perpX, perpY);
+      const clearance = r + pil.r + 14;
+      if (perpD < clearance) {
+        const urgency = (clearance - perpD) / clearance;
+        // Pick tangent side consistently using strafeSeed when head-on
+        let tx, ty;
+        if (perpD > 0.5) {
+          tx = -perpX / perpD;
+          ty = -perpY / perpD;
+        } else {
+          const s = enemy.strafeSeed || 1;
+          tx = -uy * s;
+          ty = ux * s;
+        }
+        avoidX += tx * desSpeed * urgency * 1.15;
+        avoidY += ty * desSpeed * urgency * 1.15;
+      }
+    }
+    if (avoidX !== 0 || avoidY !== 0) {
+      adjVx += avoidX;
+      adjVy += avoidY;
+      const cap = maxSpeedOverride > 0 ? maxSpeedOverride : desSpeed;
+      const adjLen = Math.hypot(adjVx, adjVy);
+      if (adjLen > cap && adjLen > 1e-5) {
+        const sc = cap / adjLen;
+        adjVx *= sc;
+        adjVy *= sc;
+      }
+    }
+  }
+
+  // Smooth acceleration/deceleration toward target velocity
+  const svx = enemy.steerVx || 0;
+  const svy = enemy.steerVy || 0;
+  const dvx = adjVx - svx;
+  const dvy = adjVy - svy;
+  const dLen = Math.hypot(dvx, dvy);
+  const rate = desSpeed > Math.hypot(svx, svy) ? phys.accel : phys.decel;
+  const maxDelta = rate * dt;
+  let nvx, nvy;
+  if (dLen <= maxDelta || dLen <= 1e-5) {
+    nvx = adjVx;
+    nvy = adjVy;
+  } else {
+    const f = maxDelta / dLen;
+    nvx = svx + dvx * f;
+    nvy = svy + dvy * f;
+  }
+  enemy.steerVx = nvx;
+  enemy.steerVy = nvy;
+
+  // Per-archetype stride cadence (subtle rhythmic gait speed modulation while moving)
+  const moveMag = Math.hypot(nvx, nvy);
+  let gaitMult = 1.0;
+  if (moveMag > 12) {
+    enemy.gaitPhase = ((enemy.gaitPhase || 0) + dt * phys.gaitFreq) % TAU;
+    gaitMult = 1 + Math.sin(enemy.gaitPhase) * phys.gaitAmp;
+  }
+
+  const slide = moveAndSlideEntity(enemy, nvx * gaitMult * dt, nvy * gaitMult * dt, effArena);
+
+  // Project steering velocity along wall/pillar tangent on contact to eliminate corner jitter
+  if (slide.hitWall) {
+    if (slide.wallNormalX !== 0 && nvx * slide.wallNormalX < 0) enemy.steerVx = 0;
+    if (slide.wallNormalY !== 0 && nvy * slide.wallNormalY < 0) enemy.steerVy = 0;
+  }
+  if (slide.hitPillar) {
+    const vn = enemy.steerVx * slide.normalX + enemy.steerVy * slide.normalY;
+    if (vn < 0) {
+      enemy.steerVx -= vn * slide.normalX;
+      enemy.steerVy -= vn * slide.normalY;
+    }
+  }
+  return slide;
+}
+
 function stepTowardPoint(enemy, destX, destY, speed, dt, arena) {
   const dx = destX - enemy.x;
   const dy = destY - enemy.y;
   const d = Math.hypot(dx, dy);
-  if (d <= 2) return;
-  const step = Math.min(d, speed * dt);
-  moveAndSlideEntity(enemy, (dx / d) * step, (dy / d) * step, arena);
+  if (d <= 2) {
+    return steerMoveEntity(enemy, 0, 0, dt, arena, speed);
+  }
+  const arriveScale = d < 28 ? clamp(d / 28, 0.25, 1) : 1;
+  const targetSpd = speed * arriveScale;
+  return steerMoveEntity(enemy, (dx / d) * targetSpd, (dy / d) * targetSpd, dt, arena, speed);
 }
 
-// Active non-token pressure movement: closes to tighter surround slot AND actively circles/flanks instead of freezing
+// Active non-token pressure movement: closes to tighter surround slot AND actively circles/flanks instead of conga-lining
 function stepPressureOrbit(nctx, enemy, target, director, ring, desiredRadius, speed, dt) {
   const slot = director.getSurroundSlotPos(nctx, enemy, target, ring, desiredRadius);
   const toSlotX = slot.x - enemy.x;
@@ -2880,27 +3032,63 @@ function stepPressureOrbit(nctx, enemy, target, director, ring, desiredRadius, s
 
   const dx = target.x - enemy.x;
   const dy = target.y - enemy.y;
+  const dist = Math.hypot(dx, dy) || 1;
   const toTargetAng = Math.atan2(dy, dx);
   const tangentAng = toTargetAng + (enemy.strafeSeed || 1) * Math.PI * 0.5;
 
-  if (slotDist > 16) {
-    // Move toward slot with subtle flanking weave
-    const mx = (toSlotX / slotDist) * 0.86 + Math.cos(tangentAng) * 0.32;
-    const my = (toSlotY / slotDist) * 0.86 + Math.sin(tangentAng) * 0.32;
+  // Anti-conga-line check: if an ally is directly between us and target, add lateral flank bias
+  let flankBias = 0;
+  const enemies = nctx.state.enemies;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  for (let i = 0; i < enemies.length; i++) {
+    const o = enemies[i];
+    if (!o || o === enemy || o.dead || o.hp <= 0) continue;
+    const ox = o.x - enemy.x;
+    const oy = o.y - enemy.y;
+    const proj = ox * ux + oy * uy;
+    if (proj > 8 && proj < Math.min(dist - 10, 92)) {
+      const side = ox * -uy + oy * ux;
+      if (Math.abs(side) < (enemy.radius || 15) + (o.radius || 15) + 12) {
+        flankBias = side >= 0 ? -0.68 : 0.68;
+        break;
+      }
+    }
+  }
+
+  if (slotDist > 18) {
+    const mx =
+      (toSlotX / slotDist) * 0.84 +
+      Math.cos(tangentAng) * (0.34 + Math.abs(flankBias) * 0.45) +
+      -uy * flankBias;
+    const my =
+      (toSlotY / slotDist) * 0.84 +
+      Math.sin(tangentAng) * (0.34 + Math.abs(flankBias) * 0.45) +
+      ux * flankBias;
     const mlen = Math.hypot(mx, my) || 1;
-    moveAndSlideEntity(enemy, (mx / mlen) * speed * dt, (my / mlen) * speed * dt, nctx.arena);
+    const slide = steerMoveEntity(
+      enemy,
+      (mx / mlen) * speed,
+      (my / mlen) * speed,
+      dt,
+      nctx.arena,
+      speed
+    );
+    if (slide.hitWall) {
+      enemy.strafeSeed = -(enemy.strafeSeed || 1);
+    }
   } else {
-    // Continuously circle and pressure closer instead of idling passively
-    const dist = Math.hypot(dx, dy);
     const radialPull = dist > desiredRadius * 0.9 ? 0.35 : dist < desiredRadius * 0.6 ? -0.25 : 0.1;
     const mx = Math.cos(toTargetAng) * radialPull + Math.cos(tangentAng) * 0.85;
     const my = Math.sin(toTargetAng) * radialPull + Math.sin(tangentAng) * 0.85;
     const mlen = Math.hypot(mx, my) || 1;
-    const slide = moveAndSlideEntity(
+    const slide = steerMoveEntity(
       enemy,
-      (mx / mlen) * speed * 0.72 * dt,
-      (my / mlen) * speed * 0.72 * dt,
-      nctx.arena
+      (mx / mlen) * speed * 0.76,
+      (my / mlen) * speed * 0.76,
+      dt,
+      nctx.arena,
+      speed
     );
     if (slide.hitWall) {
       enemy.strafeSeed = -(enemy.strafeSeed || 1);
@@ -2908,17 +3096,39 @@ function stepPressureOrbit(nctx, enemy, target, director, ring, desiredRadius, s
   }
 }
 
-// Token-holding attacker ignores surround-slot radius and advances directly to guaranteed hit range (<= effectiveReach * 0.65)
+// Token-holding attacker ignores surround-slot radius and advances smoothly to hit range (with slight flank weave if blocked)
 function stepDirectApproach(nctx, enemy, target, commitDist, speed, dt) {
   const dx = target.x - enemy.x;
   const dy = target.y - enemy.y;
   const dist = Math.hypot(dx, dy);
   enemy.facing = dx >= 0 ? 1 : -1;
   if (dist <= commitDist) {
+    steerMoveEntity(enemy, 0, 0, dt, nctx.arena, speed);
     return true;
   }
-  const step = Math.min(dist, speed * dt);
-  moveAndSlideEntity(enemy, (dx / dist) * step, (dy / dist) * step, nctx.arena);
+  const ux = dx / dist;
+  const uy = dy / dist;
+  let vx = ux * speed;
+  let vy = uy * speed;
+  // Slight side-step around allies blocking direct approach
+  const enemies = nctx.state.enemies;
+  for (let i = 0; i < enemies.length; i++) {
+    const o = enemies[i];
+    if (!o || o === enemy || o.dead || o.hp <= 0) continue;
+    const ox = o.x - enemy.x;
+    const oy = o.y - enemy.y;
+    const proj = ox * ux + oy * uy;
+    if (proj > 6 && proj < Math.min(dist - 8, 68)) {
+      const side = ox * -uy + oy * ux;
+      if (Math.abs(side) < (enemy.radius || 15) + (o.radius || 15) + 6) {
+        const dodge = side >= 0 ? -0.45 : 0.45;
+        vx = (ux + -uy * dodge) * speed;
+        vy = (uy + ux * dodge) * speed;
+        break;
+      }
+    }
+  }
+  steerMoveEntity(enemy, vx, vy, dt, nctx.arena, speed);
   return Math.hypot(target.x - enemy.x, target.y - enemy.y) <= commitDist;
 }
 
@@ -10629,105 +10839,24 @@ export function updateEnemiesSystem(ctx, dt) {
       triggerBossPhaseBurst(nctx, e, e._deferredPhaseBurstOpts);
     }
 
-    // Soft enemy-enemy separation (never push an active token-holding attacker out of its hit reach!)
-    const eSt = String(e.aiState || '');
-    const eAttacker = Boolean(
-      e.isBoss ||
-        (e.tokenHeld || 0) > 0 ||
-        eSt === 'approach' ||
-        eSt.includes('windup') ||
-        eSt.includes('strike') ||
-        eSt.endsWith('_act')
-    );
-    for (let j = i + 1; j < enemies.length; j++) {
-      const o = enemies[j];
-      if (!o || o.dead || (e.z || 0) > 20 || (o.z || 0) > 20) continue;
-      const dx = e.x - o.x;
-      const dy = e.y - o.y;
-      const d = Math.hypot(dx, dy);
-      const minD = (e.radius || 15) + (o.radius || 15) + 4;
-      if (d < minD && d > 0.01) {
-        const overlap = minD - d;
-        const nx = dx / d;
-        const ny = dy / d;
-        const oSt = String(o.aiState || '');
-        const oAttacker = Boolean(
-          o.isBoss ||
-            (o.tokenHeld || 0) > 0 ||
-            oSt === 'approach' ||
-            oSt.includes('windup') ||
-            oSt.includes('strike') ||
-            oSt.endsWith('_act')
-        );
-
-        if (eAttacker && !oAttacker) {
-          if (!o.isBoss) {
-            o.x -= nx * overlap;
-            o.y -= ny * overlap;
-          }
-        } else if (oAttacker && !eAttacker) {
-          if (!e.isBoss) {
-            e.x += nx * overlap;
-            e.y += ny * overlap;
-          }
-        } else if (eAttacker && oAttacker) {
-          // Two active attackers separate softly & purely perpendicular to target vector so neither is pushed back out of reach
-          const tgt = e.currentTarget || o.currentTarget || living[0];
-          let sx = nx;
-          let sy = ny;
-          if (tgt) {
-            const tx = tgt.x - (e.x + o.x) * 0.5;
-            const ty = tgt.y - (e.y + o.y) * 0.5;
-            const tl = Math.hypot(tx, ty);
-            if (tl > 1) {
-              const ux = tx / tl;
-              const uy = ty / tl;
-              const dot = nx * ux + ny * uy;
-              sx = nx - ux * dot;
-              sy = ny - uy * dot;
-              const sl = Math.hypot(sx, sy);
-              if (sl > 0.05) {
-                sx /= sl;
-                sy /= sl;
-              } else {
-                sx = -uy;
-                sy = ux;
-              }
-            }
-          }
-          const sidePush = overlap * 0.25;
-          if (!e.isBoss) {
-            e.x += sx * sidePush;
-            e.y += sy * sidePush;
-          }
-          if (!o.isBoss) {
-            o.x -= sx * sidePush;
-            o.y -= sy * sidePush;
-          }
-        } else {
-          const push = overlap * 0.5;
-          if (!e.isBoss) {
-            e.x += nx * push;
-            e.y += ny * push;
-          }
-          if (!o.isBoss) {
-            o.x -= nx * push;
-            o.y -= ny * push;
-          }
-        }
-      }
-    }
-
-    // Smooth tangential corner-slide integration
+    // Weighty per-archetype knockback integration & damping
+    const phys = getArchetypePhysics(e);
+    const kbSpeed = Math.hypot(e.vx || 0, e.vy || 0);
     const slideRes = moveAndSlideEntity(
       e,
       (e.vx || 0) * dt,
       (e.vy || 0) * dt,
       nctx.arena
     );
-    const damp = Math.exp(-8.5 * dt);
+    const damp = Math.exp(-phys.kbDamp * dt);
     e.vx = (e.vx || 0) * damp;
     e.vy = (e.vy || 0) * damp;
+    if (Math.abs(e.vx) < 1.5) e.vx = 0;
+    if (Math.abs(e.vy) < 1.5) e.vy = 0;
+    // Crisp pixel dust skid sparks on weighty knockback slide
+    if (kbSpeed > 185 && Math.random() < dt * 16) {
+      nctx.spawnPixels(e.x, e.y + (e.radius || 14) * 0.5, 1, '#9c8f96', 48);
+    }
     if (e.type === 'boss_sovereign') {
       updateSovereignOrbitingMoons(e, 0);
     }
@@ -10772,7 +10901,84 @@ export function updateEnemiesSystem(ctx, dt) {
     }
   }
 
-  // Update delayed tectonic fissures, smoldering chain-scorch rings & Plague Thurifer miasma waves
+  // Two-pass mass-weighted enemy-enemy separation + bounds/pillar re-clamp (zero allocations, prevents stacking)
+  const sepCount = enemies.length;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < sepCount; i++) {
+      const a = enemies[i];
+      if (!a || a.dead || a.hp <= 0 || (a.z || 0) > 20) continue;
+      const aPhys = getArchetypePhysics(a);
+      const aSt = String(a.aiState || '');
+      const aAtk = Boolean(
+        a.isBoss ||
+          (a.tokenHeld || 0) > 0 ||
+          aSt === 'approach' ||
+          aSt.includes('windup') ||
+          aSt.includes('strike') ||
+          aSt.endsWith('_act')
+      );
+      for (let j = i + 1; j < sepCount; j++) {
+        const b = enemies[j];
+        if (!b || b.dead || b.hp <= 0 || (b.z || 0) > 20) continue;
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        const minD = (a.radius || 15) + (b.radius || 15) + 3;
+        const distSq = dx * dx + dy * dy;
+        if (distSq >= minD * minD) continue;
+
+        let nx, ny, d;
+        if (distSq > 1e-4) {
+          d = Math.sqrt(distSq);
+          nx = dx / d;
+          ny = dy / d;
+        } else {
+          // Deterministic golden-angle unstack when two enemies share exact coordinates
+          const ang = (i * 2.39996 + j * 1.61803) % TAU;
+          d = 0;
+          nx = Math.cos(ang);
+          ny = Math.sin(ang);
+        }
+
+        const overlap = minD - d;
+        const bPhys = getArchetypePhysics(b);
+        const bSt = String(b.aiState || '');
+        const bAtk = Boolean(
+          b.isBoss ||
+            (b.tokenHeld || 0) > 0 ||
+            bSt === 'approach' ||
+            bSt.includes('windup') ||
+            bSt.includes('strike') ||
+            bSt.endsWith('_act')
+        );
+
+        let wA = bPhys.mass / (aPhys.mass + bPhys.mass);
+        let wB = aPhys.mass / (aPhys.mass + bPhys.mass);
+        if (a.isBoss && !b.isBoss) { wA = 0; wB = 1; }
+        else if (b.isBoss && !a.isBoss) { wA = 1; wB = 0; }
+        else if (aAtk && !bAtk) { wA *= 0.25; wB = 1 - wA; }
+        else if (bAtk && !aAtk) { wB *= 0.25; wA = 1 - wB; }
+
+        const stiffness = pass === 0 ? 0.72 : 0.55;
+        const push = overlap * stiffness;
+        if (wA > 0) {
+          a.x += nx * push * wA;
+          a.y += ny * push * wA;
+        }
+        if (wB > 0) {
+          b.x -= nx * push * wB;
+          b.y -= ny * push * wB;
+        }
+      }
+    }
+    // Re-clamp against arena walls & stone pillars so separation never clips into geometry
+    for (let i = 0; i < sepCount; i++) {
+      const e = enemies[i];
+      if (!e || e.dead || e.hp <= 0 || (e.z || 0) > 20) continue;
+      resolveArenaBoundsAndPillars(e, nctx.arena);
+    }
+  }
+
+    // Update delayed tectonic fissures, smoldering chain-scorch rings & Plague Thurifer miasma waves
   updateEnemyArenaEffects(nctx, dt);
   updateMiasmaWaves(nctx, dt);
 
