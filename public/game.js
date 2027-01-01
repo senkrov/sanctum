@@ -6128,9 +6128,12 @@ import {
     updateHud();
   }
 
+  let lastTitleTransitionAt = -Infinity;
   function beginPlayTransition() {
     if (!atlas.loaded) return;
     if (state.mode === 'entering') return;
+    if (performance.now() - lastTitleTransitionAt < 500) return;
+    lastTitleTransitionAt = performance.now();
     if (!titleGate) {
       startNewRun(false);
       return;
@@ -12935,6 +12938,153 @@ import {
   ui.gateCanvas?.addEventListener('pointerdown', () => {
     if (state.mode === 'entering') skipPlayTransition();
   });
+
+  // Tap/click anywhere on the title to start. #title-screen ignores pointer events,
+  // so most taps land on #gate-canvas; listen on the document to cover every layer,
+  // including when the document itself is fullscreen.
+  const TITLE_TAP_MOVE_LIMIT = 12;
+  const TITLE_CONTROL_SELECTOR =
+    'button, a, input, select, textarea, label, summary, [role="button"], [contenteditable="true"], .title-top-utils, .title-links';
+  let titlePointerTap = null;
+  let titleTouchTap = null;
+  let suppressTitleClickUntil = 0;
+
+  function titleElement(target) {
+    if (target instanceof Element) return target;
+    return target?.parentElement || null;
+  }
+
+  function isTitleElementVisible(el) {
+    if (!el || el.closest('.hidden')) return false;
+    const cs = getComputedStyle(el);
+    return cs.display !== 'none' && cs.visibility !== 'hidden';
+  }
+
+  function canStartFromTitleTap(target) {
+    if (state.mode !== 'title' || !atlas.loaded) return false;
+    if (!isTitleElementVisible(ui.titleScreen)) return false;
+    if (net.active || net.connecting) return false;
+    const el = titleElement(target);
+    if (!el || el.closest(TITLE_CONTROL_SELECTOR)) return false;
+
+    for (const modal of document.querySelectorAll('.modal-screen, [role="dialog"], [role="alertdialog"], [aria-modal="true"]')) {
+      if (modal === ui.rotatePrompt) continue;
+      if (isTitleElementVisible(modal)) return false;
+    }
+    if (ui.rotatePrompt?.contains(el) && isTitleElementVisible(ui.rotatePrompt)) return true;
+    return el === document.body || el === document.documentElement ||
+      el.id === 'app' || el === ui.gateCanvas || el === canvas ||
+      el === document.getElementById('postfx-canvas') ||
+      el.classList.contains('overlay-fx') || ui.titleScreen.contains(el);
+  }
+
+  function createTitleTap(e, x, y, id) {
+    if (!canStartFromTitleTap(e.target)) return null;
+    return { id, x, y, moved: false };
+  }
+
+  function trackTitleTap(tap, x, y) {
+    if (Math.hypot(x - tap.x, y - tap.y) >= TITLE_TAP_MOVE_LIMIT) tap.moved = true;
+  }
+
+  function finishTitleTap(tap, e, x, y, touch) {
+    if (!tap) return false;
+    trackTitleTap(tap, x, y);
+    if (tap.moved || !canStartFromTitleTap(e.target)) return false;
+    const endTarget = document.elementFromPoint(x, y);
+    if (endTarget && !canStartFromTitleTap(endTarget)) return false;
+    const now = performance.now();
+    if (now - lastTitleTransitionAt < 500) return false;
+
+    // Unlock synchronously inside the user's release gesture (needed by mobile browsers).
+    const audioCtx = sfx.getContext();
+    if (audioCtx) {
+      try {
+        const silent = audioCtx.createBufferSource();
+        silent.buffer = audioCtx.createBuffer(1, 1, audioCtx.sampleRate);
+        silent.connect(audioCtx.destination);
+        silent.start(0);
+      } catch {}
+    }
+    music.unlock();
+    if (touch) {
+      if (input.mode !== 'touch') setInputMode('touch');
+    } else if (e.pointerType === 'mouse' && input.mode !== 'mouse') {
+      setInputMode('mouse');
+    }
+    if (ui.rotatePrompt?.contains(titleElement(e.target))) {
+      rotateDismissed = true;
+      syncRotatePrompt();
+    }
+    beginPlayTransition();
+    suppressTitleClickUntil = now + 700;
+    return true;
+  }
+
+  document.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch') return;
+    if (!e.isPrimary || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) {
+      titlePointerTap = null;
+      return;
+    }
+    titlePointerTap = createTitleTap(e, e.clientX, e.clientY, e.pointerId);
+  }, true);
+
+  document.addEventListener('pointermove', (e) => {
+    if (titlePointerTap && e.pointerId === titlePointerTap.id) {
+      trackTitleTap(titlePointerTap, e.clientX, e.clientY);
+    }
+  }, true);
+
+  document.addEventListener('pointerup', (e) => {
+    if (e.pointerType === 'touch' || !titlePointerTap || e.pointerId !== titlePointerTap.id) return;
+    const tap = titlePointerTap;
+    titlePointerTap = null;
+    if (e.button !== 0) return;
+    finishTitleTap(tap, e, e.clientX, e.clientY, false);
+  }, true);
+
+  document.addEventListener('pointercancel', () => { titlePointerTap = null; }, true);
+
+  document.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) {
+      titleTouchTap = null;
+      return;
+    }
+    const t = e.changedTouches[0];
+    titleTouchTap = t ? createTitleTap(e, t.clientX, t.clientY, t.identifier) : null;
+  }, { capture: true, passive: true });
+
+  document.addEventListener('touchmove', (e) => {
+    if (!titleTouchTap) return;
+    for (const t of e.changedTouches) {
+      if (t.identifier === titleTouchTap.id) trackTitleTap(titleTouchTap, t.clientX, t.clientY);
+    }
+  }, { capture: true, passive: true });
+
+  document.addEventListener('touchend', (e) => {
+    if (!titleTouchTap) return;
+    for (const t of e.changedTouches) {
+      if (t.identifier !== titleTouchTap.id) continue;
+      const tap = titleTouchTap;
+      titleTouchTap = null;
+      if (finishTitleTap(tap, e, t.clientX, t.clientY, true) && e.cancelable) {
+        e.preventDefault();
+      }
+      break;
+    }
+  }, { capture: true, passive: false });
+
+  document.addEventListener('touchcancel', () => { titleTouchTap = null; }, { capture: true, passive: true });
+
+  // Swallow any compatibility click left over from the tap that started the run.
+  document.addEventListener('click', (e) => {
+    if (e.detail !== 0 && performance.now() < suppressTitleClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+      suppressTitleClickUntil = 0;
+    }
+  }, true);
 
   // Settings modal handlers
   ui.btnTitleSettings?.addEventListener('click', () => openSettingsModal(ui.titleScreen));
