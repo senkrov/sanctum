@@ -721,7 +721,7 @@ export function normalizeCtx(rawCtx = {}) {
   return nctx;
 }
 
-export const REVIVE_RING_RADIUS = 52;
+export const REVIVE_RING_RADIUS = 64;
 export const REVIVE_SOLO_SECONDS = 2.0;
 export const REVIVE_DUO_SECONDS = 1.3;
 export const REVIVE_DECAY_PER_SEC = 0.25;

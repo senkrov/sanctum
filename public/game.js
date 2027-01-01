@@ -3576,7 +3576,19 @@ import {
       ui.btnLaunchCoop.disabled = !hostCanLaunch;
     }
 
-    setLobbyRoomHint('');
+    if (net.isHost) {
+      if (!hostCanLaunch && roster.length > 1) {
+        setLobbyRoomHint('WAITING FOR ALLIES TO READY', '');
+      } else if (roster.length > 1) {
+        setLobbyRoomHint('PARTY READY — LAUNCH', 'ready');
+      } else {
+        setLobbyRoomHint('');
+      }
+    } else if (!net.ready) {
+      setLobbyRoomHint('TAP YOUR CARD TO READY UP', '');
+    } else {
+      setLobbyRoomHint('READY — WAITING FOR HOST', 'ready');
+    }
   }
 
   function clearRoomQueryFromUrl() {
@@ -4101,8 +4113,9 @@ import {
             }
             player.hp = ps.hp;
           }
+          const recentlyRevived = now - (player._revivedAt || 0) < 480;
           if (typeof ps.downed === 'boolean') {
-            if (ps.downed && !player.downed) {
+            if (ps.downed && !player.downed && !recentlyRevived) {
               player.downed = true;
               player.hp = 0;
               player.shieldActive = false;
@@ -4112,11 +4125,13 @@ import {
               player.downed = false;
             }
           }
-          if (typeof ps.reviveProgress === 'number') {
+          if (typeof ps.reviveProgress === 'number' && !(recentlyRevived && ps.downed)) {
             if (ps.reviveProgress > (player.reviveProgress || 0) + 0.04) sfx.reviveRingTick(ps.reviveProgress);
             player.reviveProgress = ps.reviveProgress;
           }
-          if (typeof ps.reviveRescuers === 'number') player.reviveRescuers = ps.reviveRescuers;
+          if (typeof ps.reviveRescuers === 'number' && !(recentlyRevived && ps.downed)) {
+            player.reviveRescuers = ps.reviveRescuers;
+          }
           if (
             typeof ps.empowered === 'boolean' &&
             now - (player._localEmpowerChangeAt || 0) > 240
@@ -4129,10 +4144,12 @@ import {
             if (ps.hp < pl.hp) pl.hurtFlash = Math.max(pl.hurtFlash || 0, 0.18);
             pl.hp = ps.hp;
           }
-          if (typeof ps.downed === 'boolean') pl.downed = ps.downed;
-          if (typeof ps.reviveProgress === 'number') pl.reviveProgress = ps.reviveProgress;
-          if (typeof ps.reviveRescuers === 'number') pl.reviveRescuers = ps.reviveRescuers;
+          const peerRecentlyRevived = now - (pl._revivedAt || 0) < 480;
+          if (typeof ps.downed === 'boolean' && !(peerRecentlyRevived && ps.downed)) pl.downed = ps.downed;
+          if (typeof ps.reviveProgress === 'number' && !(peerRecentlyRevived && ps.downed)) pl.reviveProgress = ps.reviveProgress;
+          if (typeof ps.reviveRescuers === 'number' && !(peerRecentlyRevived && ps.downed)) pl.reviveRescuers = ps.reviveRescuers;
           if (typeof ps.empowered === 'boolean') pl.empowered = ps.empowered;
+          if (typeof ps.inMenu === 'boolean') pl.inMenu = ps.inMenu;
           if (!pl._netLastUpdate || now - pl._netLastUpdate > 140) {
             if (typeof ps.x === 'number' && typeof ps.y === 'number') {
               pl._netTargetX = ps.x;
@@ -4786,6 +4803,7 @@ import {
         if (!target) break;
         const hp = Math.max(1, Math.round(Number(msg.hp) || 40));
         if (typeof msg.maxHp === 'number' && msg.maxHp > 0) target.maxHp = msg.maxHp;
+        target._revivedAt = performance.now();
         target.downed = false;
         target.hp = hp;
         target.hpTrail = hp;
@@ -5609,7 +5627,7 @@ import {
     const safeH = Math.max(1, Number(vh) || 1);
     const isPortrait = safeW < safeH || safeW <= 600;
     if (isPortrait) {
-      return { padX: 8, padY: 12 };
+      return { padX: 2, padY: 8 };
     }
     const isCompactLandscape =
       safeH <= 520 || (input.mode === 'touch' && Math.min(safeW, safeH) <= 560);
@@ -5662,7 +5680,10 @@ import {
     const width = Math.max(1, Math.min(safeW, Math.round(worldW * scale)));
     const height = Math.max(1, Math.min(safeH, Math.round(worldH * scale)));
     const left = Math.floor((safeW - width) * 0.5);
-    const top = Math.floor((safeH - height) * 0.5);
+    const isPortraitVp = safeW < safeH;
+    const top = isPortraitVp
+      ? Math.max(54, Math.floor((safeH - height) * 0.32))
+      : Math.floor((safeH - height) * 0.5);
     return {
       left,
       top,
@@ -9583,6 +9604,11 @@ import {
     updateHud();
 
     if (net.active) {
+      player.inMenu = Boolean(
+        state.coopMenuOpen ||
+        isModalVisible(ui.settingsScreen) ||
+        isModalVisible(ui.leaderboardScreen)
+      );
       net.tickSync(dt, player, state);
     }
   }
@@ -9824,17 +9850,26 @@ import {
       if (isDowned) {
         setClassFlag(rec.hpWrap, 'hidden', true);
         setClassFlag(rec.badge, 'hidden', false);
+        setClassFlag(rec.badge, 'paused', false);
         const revPct = Math.round(clamp(Number(pl.reviveProgress) || 0, 0, 1) * 100);
-        if (revPct > 0) {
+        const activelyReviving = (pl.reviveRescuers || 0) > 0;
+        if (revPct > 0 && activelyReviving) {
           setClassFlag(rec.badge, 'reviving', true);
           setTextVal(rec.badge, `REV ${revPct}%`);
         } else {
           setClassFlag(rec.badge, 'reviving', false);
           setTextVal(rec.badge, 'DOWNED');
         }
+      } else if (pl.inMenu) {
+        setClassFlag(rec.hpWrap, 'hidden', true);
+        setClassFlag(rec.badge, 'hidden', false);
+        setClassFlag(rec.badge, 'reviving', false);
+        setClassFlag(rec.badge, 'paused', true);
+        setTextVal(rec.badge, `P${slot + 1} PAUSED`);
       } else {
         setClassFlag(rec.hpWrap, 'hidden', false);
         setClassFlag(rec.badge, 'hidden', true);
+        setClassFlag(rec.badge, 'paused', false);
         const pct = clamp(Math.round((pl.hp / Math.max(1, pl.maxHp || 100)) * 100), 0, 100);
         setStyleVal(rec.hpFill, 'width', `${pct}%`);
         setStyleVal(rec.hpFill, 'background', palColor);
@@ -11696,18 +11731,24 @@ import {
         ctx.fillStyle = palColor;
         ctx.fillText(callsign, ix, iy - 58);
 
-        const statusLabel =
-          revProg > 0
-            ? `REVIVING ${Math.min(99, Math.max(1, Math.round(revProg * 100)))}%`
-            : pl === player
-            ? 'DOWNED'
-            : 'REVIVE ALLY';
-        const statusCol = revProg > 0 ? (fastDuo ? '#f4cc7a' : '#7df4a8') : '#ff4f6d';
-        ctx.fillStyle = '#06030a';
-        ctx.fillText(statusLabel, ix + 1, iy - 45);
-        ctx.fillText(statusLabel, ix + 2, iy - 44);
-        ctx.fillStyle = statusCol;
-        ctx.fillText(statusLabel, ix, iy - 46);
+        ctx.restore();
+      }
+
+      // Minimal pixel revive progress bar tucked below the downed body (away from name-tag area)
+      if (revProg > 0) {
+        const barW = 34;
+        const barH = 5;
+        const bx = ix - (barW >> 1);
+        const by = iy + 16;
+        const activelyReviving = (pl.reviveRescuers || 0) > 0;
+        const fillW = Math.max(2, Math.round((barW - 2) * revProg));
+        ctx.save();
+        ctx.fillStyle = '#050308';
+        ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+        ctx.fillStyle = '#1d1428';
+        ctx.fillRect(bx, by, barW, barH);
+        ctx.fillStyle = activelyReviving ? (fastDuo ? '#f4cc7a' : '#7df4a8') : '#a86b3a';
+        ctx.fillRect(bx + 1, by + 1, fillW, barH - 2);
         ctx.restore();
       }
       return;

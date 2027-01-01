@@ -5641,3 +5641,45 @@ body.compact-vh #boss-hud .boss-bar-track {
     0 2px 0 #050308, 0 -2px 0 #050308,
     2px 2px 0 #050308, 0 4px 0 #700d20 !important;
 }
+
+/* ==========================================================================
+   POLISH PASS — COMMIT 3 (Co-op Lobby Ready, Partner Pause Badge, Touch Opacity)
+   ========================================================================== */
+
+/* #11: Clearly disabled Launch button until party is ready & clearer TAP READY card prompt */
+#btn-launch-coop:disabled {
+  opacity: 0.34 !important;
+  cursor: not-allowed !important;
+  color: var(--muted-dim) !important;
+  background: transparent !important;
+  border-bottom-color: var(--border-iron) !important;
+  filter: grayscale(0.55);
+}
+.lobby-slot-top {
+  gap: 4px;
+  align-items: center;
+}
+.lobby-slot-card.is-self:not(.is-ready) .lobby-slot-status {
+  color: #ffe8a3;
+  border-color: var(--gold);
+  background: rgba(112, 82, 18, 0.32);
+}
+
+/* #14: Co-op partner paused badge in party HUD */
+.coop-hud-badge.paused {
+  color: #f4cc7a;
+  background: rgba(46, 34, 14, 0.85);
+  border-color: #9e7b34;
+}
+
+/* #23: Softer idle touch control opacity so arena edges stay readable */
+#touch-joy-base {
+  opacity: 0.38;
+  transition: opacity 0.1s ease;
+}
+.touch-action-btn {
+  opacity: 0.64;
+}
+.touch-action-btn.pressed {
+  opacity: 1 !important;
+}
