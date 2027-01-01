@@ -4002,6 +4002,8 @@ import {
       target.oneShotFlashTimer = se.oneShotFlashTimer ?? 0;
       target.axeStuckTimer = se.axeStuckTimer ?? 0;
       target.staggerTimer = se.staggerTimer ?? 0;
+      target.phaseRoarTimer = se.phaseRoarTimer ?? 0;
+      target.punishTimer = se.punishTimer ?? 0;
       target.spawnTimer = se.spawnTimer ?? 0;
       target.maxSpawnTimer = se.maxSpawnTimer ?? (isBoss ? 0.6 : 0.45);
       target.parryable = Boolean(se.parryable);

@@ -584,6 +584,8 @@ export function serializeWorldSnapshot(state) {
     if (e.oneShotFlashTimer > 0) rec.oneShotFlashTimer = round3(e.oneShotFlashTimer);
     if (e.axeStuckTimer > 0) rec.axeStuckTimer = round3(e.axeStuckTimer);
     if (e.staggerTimer > 0) rec.staggerTimer = round3(e.staggerTimer);
+    if (e.phaseRoarTimer > 0) rec.phaseRoarTimer = round3(e.phaseRoarTimer);
+    if (e.punishTimer > 0) rec.punishTimer = round3(e.punishTimer);
     if (e.spawnTimer > 0) {
       rec.spawnTimer = round3(e.spawnTimer);
       rec.maxSpawnTimer = round3(e.maxSpawnTimer || 0.45);
@@ -783,6 +785,8 @@ export function interpolateWorldEntities(state, dt) {
       if (e.oneShotFlashTimer > 0) e.oneShotFlashTimer = Math.max(0, e.oneShotFlashTimer - dt);
       if (e.axeStuckTimer > 0) e.axeStuckTimer = Math.max(0, e.axeStuckTimer - dt);
       if (e.staggerTimer > 0) e.staggerTimer = Math.max(0, e.staggerTimer - dt);
+      if (e.phaseRoarTimer > 0) e.phaseRoarTimer = Math.max(0, e.phaseRoarTimer - dt);
+      if (e.punishTimer > 0) e.punishTimer = Math.max(0, e.punishTimer - dt);
 
       if (typeof e.hp === 'number') {
         e.hpTrail = lerp(e.hpTrail ?? e.hp, Math.max(0, e.hp), Math.min(1, dt * 4.5));

@@ -1543,8 +1543,15 @@ export class SquadDirector {
   }
 
   getMaxTokens(ctx) {
-    const living = getLivingPlayers(ctx);
-    return 3.5 + Math.max(0, living.length - 1) * 1.25;
+    const nctx = normalizeCtx(ctx);
+    const living = getLivingPlayers(nctx);
+    const wave = Math.max(1, nctx.state.wave || 1);
+    let base;
+    if (wave <= 2) base = 2.2;
+    else if (wave <= 4) base = 2.6;
+    else if (wave <= 7) base = 3.1;
+    else base = Math.min(4.6, 3.1 + (wave - 7) * 0.12);
+    return base + Math.max(0, living.length - 1) * 1.15;
   }
 
   computeActiveTokens(ctx, excludeEnemy = null) {
@@ -2372,6 +2379,12 @@ export function spawnEnemy(ctx, type, pos = { x: 720, y: 200 }, opts = {}) {
     blinkDestX: spawnX,
     blinkDestY: spawnY,
     staggerTimer: 0,
+    steerVx: 0,
+    steerVy: 0,
+    gaitPhase: rand(0, TAU),
+    phaseRoarTimer: 0,
+    punishTimer: 0,
+    patternStep: 0,
     staggerImmuneTimer: 0,
     hurtFlash: 0,
     animTime: isBoss ? 0 : rand(0, 5),
@@ -2516,6 +2529,21 @@ export function evaluateEnemyDamageModifiers(
   let stuckAxePunish = false;
   let staggered = false;
 
+  // Invulnerable during brief Boss/Warden phase-transition roar
+  if ((enemy.phaseRoarTimer || 0) > 0) {
+    return {
+      finalDamage: 0,
+      multiplier: 0,
+      knockbackMult: 0,
+      deflected: true,
+      backstab: false,
+      tetheredDR: false,
+      stuckAxePunish: false,
+      staggered: false,
+      popupColor: '#f4cc7a'
+    };
+  }
+
   const isStaggered = enemy.aiState === 'stagger';
   const shieldArc = enemy.frontalShieldHalfArc || 0;
 
@@ -2587,6 +2615,12 @@ export function evaluateEnemyDamageModifiers(
   ) {
     stuckAxePunish = true;
     mult *= enemy.stuckAxeMult || 1.45;
+  }
+
+  // 3b. Boss/Warden Punish Window after big signature attacks (+25% bonus damage)
+  if (!deflected && !isStaggered && (enemy.punishTimer || 0) > 0) {
+    stuckAxePunish = true;
+    mult *= 1.25;
   }
 
   // 4. Stagger Bonus
@@ -2862,16 +2896,162 @@ export function handleEnemyDeathEffects(ctx, enemy) {
 // ----------------------------------------------------------------------------
 // 11. BASELINE CO-OP ARCHETYPE HANDLERS (OVERRIDABLE VIA registerArchetypeHandler)
 // ----------------------------------------------------------------------------
+// Per-archetype movement physics: acceleration, deceleration, mass (knockback & separation),
+// weighty knockback decay, and gait cadence (stride rhythm).
+const ARCHETYPE_PHYSICS = Object.freeze({
+  ghoul:               { accel: 760, decel: 920, mass: 0.72, kbDamp: 7.2,  gaitAmp: 0.14, gaitFreq: 10.5 },
+  acolyte:             { accel: 560, decel: 720, mass: 0.85, kbDamp: 7.8,  gaitAmp: 0.06, gaitFreq: 6.2 },
+  knight:              { accel: 480, decel: 660, mass: 1.45, kbDamp: 10.2, gaitAmp: 0.09, gaitFreq: 6.4 },
+  shieldbearer:        { accel: 380, decel: 580, mass: 1.95, kbDamp: 11.8, gaitAmp: 0.07, gaitFreq: 5.2 },
+  bomber:              { accel: 520, decel: 680, mass: 0.92, kbDamp: 8.2,  gaitAmp: 0.11, gaitFreq: 7.8 },
+  crossbow:            { accel: 540, decel: 700, mass: 0.90, kbDamp: 8.0,  gaitAmp: 0.07, gaitFreq: 6.8 },
+  wraith:              { accel: 820, decel: 620, mass: 0.78, kbDamp: 6.8,  gaitAmp: 0.04, gaitFreq: 4.5 },
+  flagellant:          { accel: 840, decel: 880, mass: 0.86, kbDamp: 7.5,  gaitAmp: 0.16, gaitFreq: 11.4 },
+  chanter:             { accel: 500, decel: 680, mass: 0.95, kbDamp: 8.4,  gaitAmp: 0.05, gaitFreq: 5.6 },
+  lancer:              { accel: 620, decel: 720, mass: 1.38, kbDamp: 9.8,  gaitAmp: 0.10, gaitFreq: 7.6 },
+  censer:              { accel: 440, decel: 620, mass: 1.30, kbDamp: 9.6,  gaitAmp: 0.08, gaitFreq: 5.8 },
+  executioner:         { accel: 330, decel: 540, mass: 2.15, kbDamp: 12.2, gaitAmp: 0.12, gaitFreq: 4.6 },
+  midboss_gatekeeper:  { accel: 440, decel: 620, mass: 3.4,  kbDamp: 13.0, gaitAmp: 0.08, gaitFreq: 5.4 },
+  midboss_prior:       { accel: 480, decel: 640, mass: 3.0,  kbDamp: 12.5, gaitAmp: 0.05, gaitFreq: 5.0 },
+  midboss_sentinels:   { accel: 560, decel: 680, mass: 3.1,  kbDamp: 12.6, gaitAmp: 0.09, gaitFreq: 6.8 },
+  midboss_inquisitor:  { accel: 460, decel: 620, mass: 3.3,  kbDamp: 12.8, gaitAmp: 0.07, gaitFreq: 5.6 },
+  midboss_crimson_hand:{ accel: 580, decel: 700, mass: 3.2,  kbDamp: 12.8, gaitAmp: 0.09, gaitFreq: 7.0 },
+  boss_warden:         { accel: 420, decel: 600, mass: 5.2,  kbDamp: 14.0, gaitAmp: 0.08, gaitFreq: 4.8 },
+  boss_archon:         { accel: 500, decel: 640, mass: 4.8,  kbDamp: 13.6, gaitAmp: 0.04, gaitFreq: 4.4 },
+  boss_twinblade:      { accel: 760, decel: 780, mass: 4.5,  kbDamp: 13.2, gaitAmp: 0.09, gaitFreq: 8.2 },
+  boss_reaper:         { accel: 480, decel: 620, mass: 5.0,  kbDamp: 13.8, gaitAmp: 0.07, gaitFreq: 5.2 },
+  boss_sovereign:      { accel: 520, decel: 660, mass: 5.6,  kbDamp: 14.4, gaitAmp: 0.04, gaitFreq: 4.2 }
+});
+
+const DEFAULT_PHYSICS = Object.freeze({
+  accel: 540,
+  decel: 700,
+  mass: 1.0,
+  kbDamp: 8.5,
+  gaitAmp: 0.08,
+  gaitFreq: 7.0
+});
+
+function getArchetypePhysics(e) {
+  return ARCHETYPE_PHYSICS[e.type] || DEFAULT_PHYSICS;
+}
+
+// Smooth steering with acceleration/deceleration, pillar lookahead avoidance, and per-archetype gait cadence.
+// Zero per-frame heap allocations.
+function steerMoveEntity(enemy, desiredVx, desiredVy, dt, arena = DEFAULT_ARENA, maxSpeedOverride = 0) {
+  const phys = getArchetypePhysics(enemy);
+  const effArena = arena || DEFAULT_ARENA;
+  const desSpeed = Math.hypot(desiredVx, desiredVy);
+
+  let adjVx = desiredVx;
+  let adjVy = desiredVy;
+
+  // Pillar lookahead avoidance whisker so enemies arc smoothly around stone pillars instead of scraping
+  if (desSpeed > 6 && (enemy.z || 0) <= 20) {
+    const ux = desiredVx / desSpeed;
+    const uy = desiredVy / desSpeed;
+    const r = enemy.radius || 15;
+    const lookAhead = r + 38;
+    const pillars = effArena.pillars || DEFAULT_ARENA.pillars;
+    let avoidX = 0;
+    let avoidY = 0;
+    for (let i = 0; i < pillars.length; i++) {
+      const pil = pillars[i];
+      const toPx = pil.x - enemy.x;
+      const toPy = pil.y - enemy.y;
+      const proj = toPx * ux + toPy * uy;
+      if (proj < -pil.r || proj > lookAhead + pil.r) continue;
+      const perpX = toPx - ux * proj;
+      const perpY = toPy - uy * proj;
+      const perpD = Math.hypot(perpX, perpY);
+      const clearance = r + pil.r + 14;
+      if (perpD < clearance) {
+        const urgency = (clearance - perpD) / clearance;
+        // Pick tangent side consistently using strafeSeed when head-on
+        let tx, ty;
+        if (perpD > 0.5) {
+          tx = -perpX / perpD;
+          ty = -perpY / perpD;
+        } else {
+          const s = enemy.strafeSeed || 1;
+          tx = -uy * s;
+          ty = ux * s;
+        }
+        avoidX += tx * desSpeed * urgency * 1.15;
+        avoidY += ty * desSpeed * urgency * 1.15;
+      }
+    }
+    if (avoidX !== 0 || avoidY !== 0) {
+      adjVx += avoidX;
+      adjVy += avoidY;
+      const cap = maxSpeedOverride > 0 ? maxSpeedOverride : desSpeed;
+      const adjLen = Math.hypot(adjVx, adjVy);
+      if (adjLen > cap && adjLen > 1e-5) {
+        const sc = cap / adjLen;
+        adjVx *= sc;
+        adjVy *= sc;
+      }
+    }
+  }
+
+  // Smooth acceleration/deceleration toward target velocity
+  const svx = enemy.steerVx || 0;
+  const svy = enemy.steerVy || 0;
+  const dvx = adjVx - svx;
+  const dvy = adjVy - svy;
+  const dLen = Math.hypot(dvx, dvy);
+  const rate = desSpeed > Math.hypot(svx, svy) ? phys.accel : phys.decel;
+  const maxDelta = rate * dt;
+  let nvx, nvy;
+  if (dLen <= maxDelta || dLen <= 1e-5) {
+    nvx = adjVx;
+    nvy = adjVy;
+  } else {
+    const f = maxDelta / dLen;
+    nvx = svx + dvx * f;
+    nvy = svy + dvy * f;
+  }
+  enemy.steerVx = nvx;
+  enemy.steerVy = nvy;
+
+  // Per-archetype stride cadence (subtle rhythmic gait speed modulation while moving)
+  const moveMag = Math.hypot(nvx, nvy);
+  let gaitMult = 1.0;
+  if (moveMag > 12) {
+    enemy.gaitPhase = ((enemy.gaitPhase || 0) + dt * phys.gaitFreq) % TAU;
+    gaitMult = 1 + Math.sin(enemy.gaitPhase) * phys.gaitAmp;
+  }
+
+  const slide = moveAndSlideEntity(enemy, nvx * gaitMult * dt, nvy * gaitMult * dt, effArena);
+
+  // Project steering velocity along wall/pillar tangent on contact to eliminate corner jitter
+  if (slide.hitWall) {
+    if (slide.wallNormalX !== 0 && nvx * slide.wallNormalX < 0) enemy.steerVx = 0;
+    if (slide.wallNormalY !== 0 && nvy * slide.wallNormalY < 0) enemy.steerVy = 0;
+  }
+  if (slide.hitPillar) {
+    const vn = enemy.steerVx * slide.normalX + enemy.steerVy * slide.normalY;
+    if (vn < 0) {
+      enemy.steerVx -= vn * slide.normalX;
+      enemy.steerVy -= vn * slide.normalY;
+    }
+  }
+  return slide;
+}
+
 function stepTowardPoint(enemy, destX, destY, speed, dt, arena) {
   const dx = destX - enemy.x;
   const dy = destY - enemy.y;
   const d = Math.hypot(dx, dy);
-  if (d <= 2) return;
-  const step = Math.min(d, speed * dt);
-  moveAndSlideEntity(enemy, (dx / d) * step, (dy / d) * step, arena);
+  if (d <= 2) {
+    return steerMoveEntity(enemy, 0, 0, dt, arena, speed);
+  }
+  const arriveScale = d < 28 ? clamp(d / 28, 0.25, 1) : 1;
+  const targetSpd = speed * arriveScale;
+  return steerMoveEntity(enemy, (dx / d) * targetSpd, (dy / d) * targetSpd, dt, arena, speed);
 }
 
-// Active non-token pressure movement: closes to tighter surround slot AND actively circles/flanks instead of freezing
+// Active non-token pressure movement: closes to tighter surround slot AND actively circles/flanks instead of conga-lining
 function stepPressureOrbit(nctx, enemy, target, director, ring, desiredRadius, speed, dt) {
   const slot = director.getSurroundSlotPos(nctx, enemy, target, ring, desiredRadius);
   const toSlotX = slot.x - enemy.x;
@@ -2880,27 +3060,63 @@ function stepPressureOrbit(nctx, enemy, target, director, ring, desiredRadius, s
 
   const dx = target.x - enemy.x;
   const dy = target.y - enemy.y;
+  const dist = Math.hypot(dx, dy) || 1;
   const toTargetAng = Math.atan2(dy, dx);
   const tangentAng = toTargetAng + (enemy.strafeSeed || 1) * Math.PI * 0.5;
 
-  if (slotDist > 16) {
-    // Move toward slot with subtle flanking weave
-    const mx = (toSlotX / slotDist) * 0.86 + Math.cos(tangentAng) * 0.32;
-    const my = (toSlotY / slotDist) * 0.86 + Math.sin(tangentAng) * 0.32;
+  // Anti-conga-line check: if an ally is directly between us and target, add lateral flank bias
+  let flankBias = 0;
+  const enemies = nctx.state.enemies;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  for (let i = 0; i < enemies.length; i++) {
+    const o = enemies[i];
+    if (!o || o === enemy || o.dead || o.hp <= 0) continue;
+    const ox = o.x - enemy.x;
+    const oy = o.y - enemy.y;
+    const proj = ox * ux + oy * uy;
+    if (proj > 8 && proj < Math.min(dist - 10, 92)) {
+      const side = ox * -uy + oy * ux;
+      if (Math.abs(side) < (enemy.radius || 15) + (o.radius || 15) + 12) {
+        flankBias = side >= 0 ? -0.68 : 0.68;
+        break;
+      }
+    }
+  }
+
+  if (slotDist > 18) {
+    const mx =
+      (toSlotX / slotDist) * 0.84 +
+      Math.cos(tangentAng) * (0.34 + Math.abs(flankBias) * 0.45) +
+      -uy * flankBias;
+    const my =
+      (toSlotY / slotDist) * 0.84 +
+      Math.sin(tangentAng) * (0.34 + Math.abs(flankBias) * 0.45) +
+      ux * flankBias;
     const mlen = Math.hypot(mx, my) || 1;
-    moveAndSlideEntity(enemy, (mx / mlen) * speed * dt, (my / mlen) * speed * dt, nctx.arena);
+    const slide = steerMoveEntity(
+      enemy,
+      (mx / mlen) * speed,
+      (my / mlen) * speed,
+      dt,
+      nctx.arena,
+      speed
+    );
+    if (slide.hitWall) {
+      enemy.strafeSeed = -(enemy.strafeSeed || 1);
+    }
   } else {
-    // Continuously circle and pressure closer instead of idling passively
-    const dist = Math.hypot(dx, dy);
     const radialPull = dist > desiredRadius * 0.9 ? 0.35 : dist < desiredRadius * 0.6 ? -0.25 : 0.1;
     const mx = Math.cos(toTargetAng) * radialPull + Math.cos(tangentAng) * 0.85;
     const my = Math.sin(toTargetAng) * radialPull + Math.sin(tangentAng) * 0.85;
     const mlen = Math.hypot(mx, my) || 1;
-    const slide = moveAndSlideEntity(
+    const slide = steerMoveEntity(
       enemy,
-      (mx / mlen) * speed * 0.72 * dt,
-      (my / mlen) * speed * 0.72 * dt,
-      nctx.arena
+      (mx / mlen) * speed * 0.76,
+      (my / mlen) * speed * 0.76,
+      dt,
+      nctx.arena,
+      speed
     );
     if (slide.hitWall) {
       enemy.strafeSeed = -(enemy.strafeSeed || 1);
@@ -2908,18 +3124,143 @@ function stepPressureOrbit(nctx, enemy, target, director, ring, desiredRadius, s
   }
 }
 
-// Token-holding attacker ignores surround-slot radius and advances directly to guaranteed hit range (<= effectiveReach * 0.65)
+// Token-holding attacker ignores surround-slot radius and advances smoothly to hit range (with slight flank weave if blocked)
 function stepDirectApproach(nctx, enemy, target, commitDist, speed, dt) {
   const dx = target.x - enemy.x;
   const dy = target.y - enemy.y;
   const dist = Math.hypot(dx, dy);
   enemy.facing = dx >= 0 ? 1 : -1;
   if (dist <= commitDist) {
+    steerMoveEntity(enemy, 0, 0, dt, nctx.arena, speed);
     return true;
   }
-  const step = Math.min(dist, speed * dt);
-  moveAndSlideEntity(enemy, (dx / dist) * step, (dy / dist) * step, nctx.arena);
+  const ux = dx / dist;
+  const uy = dy / dist;
+  let vx = ux * speed;
+  let vy = uy * speed;
+  // Slight side-step around allies blocking direct approach
+  const enemies = nctx.state.enemies;
+  for (let i = 0; i < enemies.length; i++) {
+    const o = enemies[i];
+    if (!o || o === enemy || o.dead || o.hp <= 0) continue;
+    const ox = o.x - enemy.x;
+    const oy = o.y - enemy.y;
+    const proj = ox * ux + oy * uy;
+    if (proj > 6 && proj < Math.min(dist - 8, 68)) {
+      const side = ox * -uy + oy * ux;
+      if (Math.abs(side) < (enemy.radius || 15) + (o.radius || 15) + 6) {
+        const dodge = side >= 0 ? -0.45 : 0.45;
+        vx = (ux + -uy * dodge) * speed;
+        vy = (uy + ux * dodge) * speed;
+        break;
+      }
+    }
+  }
+  steerMoveEntity(enemy, vx, vy, dt, nctx.arena, speed);
   return Math.hypot(target.x - enemy.x, target.y - enemy.y) <= commitDist;
+}
+
+// Returns true if a living ally stands inside the firing corridor between shooter and target
+function isShotBlockedByAlly(nctx, shooter, target, clearance = 14) {
+  const dx = target.x - shooter.x;
+  const dy = target.y - shooter.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 24) return false;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const enemies = nctx.state.enemies;
+  for (let i = 0; i < enemies.length; i++) {
+    const o = enemies[i];
+    if (!o || o === shooter || o.dead || o.hp <= 0 || (o.spawnTimer || 0) > 0) continue;
+    const ox = o.x - shooter.x;
+    const oy = o.y - shooter.y;
+    const proj = ox * ux + oy * uy;
+    if (proj <= 10 || proj >= dist - 14) continue;
+    const perp = Math.abs(ox * -uy + oy * ux);
+    if (perp < (o.radius || 15) + clearance) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Smart ranged kiting, strafing, and lateral repositioning around pillars or blocking allies
+function stepRangedKiteAndStrafe(
+  nctx,
+  enemy,
+  target,
+  director,
+  minPrefDist,
+  idealDist,
+  maxPrefDist,
+  speed,
+  dt,
+  blocked = false
+) {
+  const dx = target.x - enemy.x;
+  const dy = target.y - enemy.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const side = enemy.strafeSeed || 1;
+  const tx = -uy * side;
+  const ty = ux * side;
+
+  let vx = 0;
+  let vy = 0;
+  if (blocked) {
+    // Reposition sharply laterally to clear pillar or ally firing line
+    const radial = dist < minPrefDist ? -0.25 : dist > maxPrefDist ? 0.25 : 0;
+    vx = (tx * 0.96 + ux * radial) * speed * 1.18;
+    vy = (ty * 0.96 + uy * radial) * speed * 1.18;
+  } else if (dist < minPrefDist) {
+    // Kite away while strafing so ranged mobs maintain preferred range
+    vx = (-ux * 0.82 + tx * 0.57) * speed * 1.05;
+    vy = (-uy * 0.82 + ty * 0.57) * speed * 1.05;
+  } else if (dist > maxPrefDist) {
+    vx = (ux * 0.86 + tx * 0.35) * speed * 1.1;
+    vy = (uy * 0.86 + ty * 0.35) * speed * 1.1;
+  } else {
+    // Smooth strafe at preferred range
+    const pull = clamp((dist - idealDist) / 140, -0.35, 0.35);
+    vx = (ux * pull + tx * 0.92) * speed * 0.88;
+    vy = (uy * pull + ty * 0.92) * speed * 0.88;
+  }
+
+  const slide = steerMoveEntity(enemy, vx, vy, dt, nctx.arena, speed * 1.2);
+  if (slide.hitWall) {
+    enemy.strafeSeed = -side;
+  }
+  return slide;
+}
+
+// Shieldbearer ally-guard lookup: finds nearest vulnerable ranged/caster ally to interpose in front of
+function findAllyToGuard(nctx, shieldbearer, target) {
+  let best = null;
+  let bestScore = 1e9;
+  const enemies = nctx.state.enemies;
+  for (let i = 0; i < enemies.length; i++) {
+    const o = enemies[i];
+    if (!o || o === shieldbearer || o.dead || o.hp <= 0 || (o.spawnTimer || 0) > 0) continue;
+    if (
+      o.type !== 'acolyte' &&
+      o.type !== 'crossbow' &&
+      o.type !== 'chanter' &&
+      o.type !== 'bomber'
+    ) {
+      continue;
+    }
+    const dToAlly = Math.hypot(o.x - shieldbearer.x, o.y - shieldbearer.y);
+    if (dToAlly > 340) continue;
+    const dAllyToTarget = Math.hypot(target.x - o.x, target.y - o.y);
+    if (dAllyToTarget < 70 || dAllyToTarget > 560) continue;
+    const score = dToAlly + dAllyToTarget * 0.35;
+    if (score < bestScore) {
+      bestScore = score;
+      best = o;
+    }
+  }
+  return best;
 }
 
 function rotateAngleToward(cur, target, maxStep) {
@@ -2987,12 +3328,26 @@ function handleCommonStaggerAndRecover(director, enemy, dt, resumeState) {
     enemy.parryable = false;
     enemy.isBullCharging = false;
     director.releaseAttackToken(enemy);
+    // Open a learnable vulnerable Punish Window after big boss/warden signature attacks
+    if (
+      enemy.isBoss &&
+      !enemy._punishGrantedForRecover &&
+      BOSS_PUNISH_MOVES.has(enemy.lastMove || '')
+    ) {
+      enemy._punishGrantedForRecover = true;
+      const pDur = (enemy.phase || 1) >= 3 ? 0.85 : (enemy.phase || 1) === 2 ? 0.98 : 1.12;
+      enemy.punishTimer = Math.max(enemy.punishTimer || 0, pDur);
+      enemy.aiTimer = Math.max(enemy.aiTimer || 0, pDur);
+    }
     enemy.aiTimer -= dt;
     if (enemy.aiTimer <= 0) {
+      enemy._punishGrantedForRecover = false;
+      enemy.punishTimer = 0;
       enemy.aiState = resumeState;
     }
     return true;
   }
+  enemy._punishGrantedForRecover = false;
   return false;
 }
 
@@ -3567,7 +3922,17 @@ const wraithArchetypeHandler = {
         }
       }
 
-      stepPressureOrbit(nctx, e, target, director, 'inner', 64, e.speed, dt);
+      const guardAlly = findAllyToGuard(nctx, e, target);
+      if (guardAlly) {
+        const gdx = target.x - guardAlly.x;
+        const gdy = target.y - guardAlly.y;
+        const gd = Math.hypot(gdx, gdy) || 1;
+        const postX = guardAlly.x + (gdx / gd) * 58;
+        const postY = guardAlly.y + (gdy / gd) * 58;
+        stepTowardPoint(e, postX, postY, e.speed * 1.04, dt, nctx.arena);
+      } else {
+        stepPressureOrbit(nctx, e, target, director, 'inner', 64, e.speed, dt);
+      }
     } else if (e.aiState === 'approach') {
       e.approachTimer = (e.approachTimer || 2.6) - dt;
       if (e.approachTimer <= 0) {
@@ -4898,24 +5263,14 @@ const acolyteArchetypeHandler = {
     if (e.aiState === 'orbit') {
       e.facing = dx >= 0 ? 1 : -1;
       const losClear = hasLineOfSight(e.x, e.y, target.x, target.y, nctx.arena, 10);
+      const allyBlocked = losClear && isShotBlockedByAlly(nctx, e, target, 12);
 
-      if (!losClear) {
-        // Actively strafe laterally at 1.2x speed to peek around occluding stone pillar
-        const peekAng = toTarget + e.strafeSeed * Math.PI * 0.5;
-        const peekStep = e.speed * 1.2 * dt;
-        const slideRes = moveAndSlideEntity(
-          e,
-          Math.cos(peekAng) * peekStep,
-          Math.sin(peekAng) * peekStep,
-          nctx.arena
-        );
-        if (slideRes.hitWall) {
-          e.strafeSeed *= -1;
-        }
+      if (!losClear || allyBlocked) {
+        stepRangedKiteAndStrafe(nctx, e, target, director, 210, 300, 470, e.speed, dt, true);
         return;
       }
 
-      if (e.attackCooldown <= 0 && dist <= 560) {
+      if (e.attackCooldown <= 0 && dist <= 560 && dist >= 130) {
         if (director.requestAttackToken(nctx, e, 1.0, false)) {
           e.aiState = 'windup';
           e._castCount = (e._castCount || 0) + 1;
@@ -4940,11 +5295,7 @@ const acolyteArchetypeHandler = {
         }
       }
 
-      if (dist > 520) {
-        stepDirectApproach(nctx, e, target, 480, e.speed * 1.12, dt);
-      } else {
-        stepPressureOrbit(nctx, e, target, director, 'outer', 260, e.speed, dt);
-      }
+      stepRangedKiteAndStrafe(nctx, e, target, director, 210, 300, 470, e.speed, dt, false);
     } else if (e.aiState === 'windup') {
       const lockState = updateWindupLock(e, dt, () => {
         const curTarget = e.currentTarget || target;
@@ -5115,11 +5466,7 @@ const bomberArchetypeHandler = {
         }
       }
 
-      if (dist > 480) {
-        stepDirectApproach(nctx, e, target, 440, e.speed * 1.15, dt);
-      } else {
-        stepPressureOrbit(nctx, e, target, director, 'outer', 250, e.speed, dt);
-      }
+      stepRangedKiteAndStrafe(nctx, e, target, director, 195, 290, 460, e.speed, dt, false);
     } else if (e.aiState === 'windup') {
       e.parryable = false;
       const lockState = updateWindupLock(
@@ -5294,23 +5641,14 @@ const crossbowArchetypeHandler = {
     if (e.aiState === 'orbit') {
       e.facing = dx >= 0 ? 1 : -1;
       const losClear = hasLineOfSight(e.x, e.y, target.x, target.y, nctx.arena, 8);
+      const allyBlocked = losClear && isShotBlockedByAlly(nctx, e, target, 12);
 
-      if (!losClear) {
-        const peekAng = toTarget + e.strafeSeed * Math.PI * 0.5;
-        const peekStep = e.speed * 1.2 * dt;
-        const slideRes = moveAndSlideEntity(
-          e,
-          Math.cos(peekAng) * peekStep,
-          Math.sin(peekAng) * peekStep,
-          nctx.arena
-        );
-        if (slideRes.hitWall) {
-          e.strafeSeed *= -1;
-        }
+      if (!losClear || allyBlocked) {
+        stepRangedKiteAndStrafe(nctx, e, target, director, 240, 350, 560, e.speed, dt, true);
         return;
       }
 
-      if (e.attackCooldown <= 0 && dist <= 660) {
+      if (e.attackCooldown <= 0 && dist <= 660 && dist >= 150) {
         if (director.requestAttackToken(nctx, e, 1.5, false)) {
           e.aiState = 'windup';
           e.parryable = false;
@@ -5323,11 +5661,7 @@ const crossbowArchetypeHandler = {
         }
       }
 
-      if (dist > 600) {
-        stepDirectApproach(nctx, e, target, 540, e.speed * 1.12, dt);
-      } else {
-        stepPressureOrbit(nctx, e, target, director, 'outer', 300, e.speed, dt);
-      }
+      stepRangedKiteAndStrafe(nctx, e, target, director, 240, 350, 560, e.speed, dt, false);
     } else if (e.aiState === 'windup') {
       e.parryable = false;
       const lockState = updateWindupLock(
@@ -5645,18 +5979,10 @@ const chanterArchetypeHandler = {
     if (e.aiState === 'orbit') {
       e.facing = dx >= 0 ? 1 : -1;
       const losClear = hasLineOfSight(e.x, e.y, target.x, target.y, nctx.arena, 8);
+      const allyBlocked = losClear && isShotBlockedByAlly(nctx, e, target, 12);
 
-      if (!losClear) {
-        const peekAng = toTarget + (e.strafeSeed || 1) * Math.PI * 0.5;
-        const slideRes = moveAndSlideEntity(
-          e,
-          Math.cos(peekAng) * e.speed * 1.2 * dt,
-          Math.sin(peekAng) * e.speed * 1.2 * dt,
-          nctx.arena
-        );
-        if (slideRes.hitWall) {
-          e.strafeSeed = -(e.strafeSeed || 1);
-        }
+      if (!losClear || allyBlocked) {
+        stepRangedKiteAndStrafe(nctx, e, target, director, 240, 320, 480, e.speed, dt, true);
         return;
       }
 
@@ -6041,6 +6367,126 @@ function isBossSafeForPhaseBurst(b) {
   );
 }
 
+/* ============================================================================
+ * BOSS & WARDEN LEARNABLE ROTATING PATTERN SCHEDULES (2–3 PHASES EACH)
+ *
+ * Major Bosses (Waves 10 / 20 / 30 / 40 / 50):
+ *   3 Phases: P1 (>66% HP) -> P2 (33%–66% HP, Roar + Arena Hazards) -> P3 (<33% HP, Roar + Hazards + Faster Tempo)
+ *   - boss_warden (W10):    P1: slam -> charge -> curtain
+ *                           P2: charge -> curtain -> slam -> cataclysm
+ *                           P3: curtain -> charge -> slam -> cataclysm
+ *   - boss_archon (W20):    P1: spiral -> fan -> rain
+ *                           P2: fan -> spiral -> rain -> judgment
+ *                           P3: spiral -> rain -> fan -> judgment
+ *   - boss_twinblade (W30): P1: xdash -> flurry -> lattice
+ *                           P2: flurry -> xdash -> lattice -> guillotine
+ *                           P3: xdash -> lattice -> flurry -> guillotine
+ *   - boss_reaper (W40):    P1: leap -> smash -> celestial
+ *                           P2: smash -> leap -> celestial -> execute
+ *                           P3: leap -> celestial -> smash -> execute
+ *   - boss_sovereign (W50): Fixed rotation through normalPool + eclipse_supernova / lunar_guillotine
+ *                           every 4th beat (P1) or 3rd beat (P2/P3) with escalating orbiting moons.
+ *
+ * Wardens (Waves 5 / 15 / 25 / 35 / 45):
+ *   2 Phases: P1 (>55% HP) -> P2 (<55% HP, Roar + Arena Hazard Ring)
+ *   - midboss_gatekeeper (W5):   P1: charge -> combo -> quake        | P2: quake -> charge -> combo
+ *   - midboss_prior (W15):       P1: rosary -> mortars -> benediction| P2: mortars -> rosary -> benediction
+ *   - midboss_sentinels (W25):   P1: pike -> scissor -> donut        | P2: scissor -> pike -> donut
+ *   - midboss_inquisitor (W35):  P1: arbalest -> stakes -> sweep     | P2: stakes -> arbalest -> sweep
+ *   - midboss_crimson_hand (W45):P1: trident -> cleave -> lash       | P2: lash -> trident -> cleave
+ *
+ * Punish Windows:
+ *   After big signature attacks (BOSS_PUNISH_MOVES), the boss pauses briefly (0.85–1.12s)
+ *   in a golden-marked vulnerable state taking +25% bonus damage to reward pattern mastery.
+ * ============================================================================ */
+const BOSS_PATTERNS = Object.freeze({
+  boss_warden: Object.freeze({
+    1: ['slam', 'charge', 'curtain'],
+    2: ['charge', 'curtain', 'slam', 'cataclysm'],
+    3: ['curtain', 'charge', 'slam', 'cataclysm']
+  }),
+  boss_archon: Object.freeze({
+    1: ['spiral', 'fan', 'rain'],
+    2: ['fan', 'spiral', 'rain', 'judgment'],
+    3: ['spiral', 'rain', 'fan', 'judgment']
+  }),
+  boss_twinblade: Object.freeze({
+    1: ['xdash', 'flurry', 'lattice'],
+    2: ['flurry', 'xdash', 'lattice', 'guillotine'],
+    3: ['xdash', 'lattice', 'flurry', 'guillotine']
+  }),
+  boss_reaper: Object.freeze({
+    1: ['leap', 'smash', 'celestial'],
+    2: ['smash', 'leap', 'celestial', 'execute'],
+    3: ['leap', 'celestial', 'smash', 'execute']
+  }),
+  midboss_gatekeeper: Object.freeze({
+    1: ['charge', 'combo', 'quake'],
+    2: ['quake', 'charge', 'combo']
+  }),
+  midboss_prior: Object.freeze({
+    1: ['rosary', 'mortars', 'benediction'],
+    2: ['mortars', 'rosary', 'benediction']
+  }),
+  midboss_sentinels: Object.freeze({
+    1: ['pike', 'scissor', 'donut'],
+    2: ['scissor', 'pike', 'donut']
+  }),
+  midboss_inquisitor: Object.freeze({
+    1: ['arbalest', 'stakes', 'sweep'],
+    2: ['stakes', 'arbalest', 'sweep']
+  }),
+  midboss_crimson_hand: Object.freeze({
+    1: ['trident', 'cleave', 'lash'],
+    2: ['lash', 'trident', 'cleave']
+  })
+});
+
+const BOSS_PUNISH_MOVES = new Set([
+  'slam',
+  'charge',
+  'cataclysm',
+  'judgment',
+  'guillotine',
+  'execute',
+  'leap',
+  'eclipse_supernova',
+  'lunar_guillotine',
+  'quake',
+  'benediction',
+  'donut',
+  'sweep',
+  'lash'
+]);
+
+function spawnPhaseTransitionHazards(nctx, b, phaseNum) {
+  const arena = nctx.arena || DEFAULT_ARENA;
+  const cx = arena.w * 0.5;
+  const cy = arena.h * 0.5;
+  const count = b.isMajorBoss ? (phaseNum >= 3 ? 3 : 2) : 2;
+  const nowTime = nctx.state.time || 0;
+  const baseAng = Math.atan2(b.y - cy, b.x - cx) + Math.PI * 0.25;
+  for (let k = 0; k < count; k++) {
+    const ang = baseAng + (k * TAU) / count;
+    const dist = b.isMajorBoss ? 245 : 200;
+    const hx = clamp(cx + Math.cos(ang) * dist, 150, arena.w - 150);
+    const hy = clamp(cy + Math.sin(ang) * dist, 140, arena.h - 140);
+    nctx.state.enemyArenaEffects.push({
+      kind: 'chain_scorch_ring',
+      ox: hx,
+      oy: hy,
+      innerR: 26,
+      outerR: 62,
+      damage: b.isMajorBoss ? 14 : 12,
+      life: b.isMajorBoss ? 13.0 : 10.0,
+      maxLife: b.isMajorBoss ? 13.0 : 10.0,
+      tickTimer: 0.75,
+      bornTime: nowTime,
+      owner: b
+    });
+  }
+}
+
 function triggerBossPhaseBurst(nctx, b, opts = {}) {
   if (!isBossSafeForPhaseBurst(b)) {
     b._deferredPhaseBurstOpts = opts;
@@ -6051,40 +6497,50 @@ function triggerBossPhaseBurst(nctx, b, opts = {}) {
   b.unblockableMove = false;
   b.parryable = false;
   b.isBullCharging = false;
+  b.steerVx = 0;
+  b.steerVy = 0;
+  b.punishTimer = 0;
+  b.pendingAttack = '';
+  b.patternStep = 0;
   if (b.aiState === 'stagger') {
     b.aiState = 'stalk';
     b.staggerTimer = 0;
     b.attackCooldown = Math.max(b.attackCooldown || 0, 0.5);
     director.releaseAttackToken(b);
   }
-  b.staggerImmuneTimer = Math.max(b.staggerImmuneTimer || 0, opts.staggerImmune ?? 1.5);
-  b.hurtFlash = Math.max(b.hurtFlash || 0, 0.14);
+  // Distinct brief invulnerable Phase-Transition Roar (1.15s) + arena hazard spawn
+  b.phaseRoarTimer = 1.15;
+  b.staggerImmuneTimer = Math.max(b.staggerImmuneTimer || 0, opts.staggerImmune ?? 1.8);
+  b.hurtFlash = Math.max(b.hurtFlash || 0, 0.16);
 
   for (const p of getLivingPlayers(nctx)) {
     const pd = Math.hypot(p.x - b.x, p.y - b.y);
-    if (pd < 135 && pd > 1) {
+    if (pd < 150 && pd > 1) {
       const pa = Math.atan2(p.y - b.y, p.x - b.x);
-      if (typeof p.vx === 'number') p.vx += Math.cos(pa) * 280;
-      if (typeof p.vy === 'number') p.vy += Math.sin(pa) * 280;
+      if (typeof p.vx === 'number') p.vx += Math.cos(pa) * 300;
+      if (typeof p.vy === 'number') p.vy += Math.sin(pa) * 300;
     }
   }
 
   const col = opts.color || '#e02443';
   nctx.sfx?.bloodSweep?.();
-  nctx.addShake(opts.shake ?? 5.5);
-  nctx.spawnPixels(b.x, b.y - 16, 16, col, 210);
+  nctx.addShake(opts.shake ?? 6.0);
+  nctx.spawnPixels(b.x, b.y - 16, 20, col, 220);
   nctx.state.shockwaves.push({
     x: b.x,
     y: b.y,
     r: 22,
     curR: 22,
-    maxR: opts.maxR || 205,
+    maxR: opts.maxR || 215,
     color: col,
     width: 3,
-    life: 0.40,
-    maxLife: 0.40,
+    life: 0.44,
+    maxLife: 0.44,
     friendly: true
   });
+
+  // Transform the arena with phase-transition hazard rings
+  spawnPhaseTransitionHazards(nctx, b, b.phase || 2);
 }
 
 function spawnCoopShockwave(
@@ -6146,8 +6602,36 @@ function isAnotherBossInOneShot(nctx, selfBoss) {
 
 function pickBossMove(b, normalMoves, oneShotMove = null, forceMove = null, nctx = null) {
   b.moveCounter = (b.moveCounter || 0) + 1;
+  const phase = b.phase || (b.enraged ? 2 : 1);
+  const patternMap = BOSS_PATTERNS[b.type];
+  const allowedSet = new Set(normalMoves);
+  if (oneShotMove) allowedSet.add(oneShotMove);
+
+  // Follow fixed learnable rotating pattern schedule when defined for this boss/warden
+  if (patternMap) {
+    const seq = patternMap[phase] || patternMap[2] || patternMap[1];
+    if (Array.isArray(seq) && seq.length > 0) {
+      if (forceMove && b.moveCounter === 1 && allowedSet.has(forceMove)) {
+        b.lastMove = forceMove;
+        return forceMove;
+      }
+      for (let attempt = 0; attempt < seq.length; attempt++) {
+        const idx = ((b.patternStep || 0) + attempt) % seq.length;
+        const candidate = seq[idx];
+        if (!allowedSet.has(candidate)) continue;
+        if (BOSS_ONESHOT_MOVES.has(candidate) && nctx && isAnotherBossInOneShot(nctx, b)) {
+          continue;
+        }
+        b.patternStep = (idx + 1) % seq.length;
+        b.lastMove = candidate;
+        return candidate;
+      }
+    }
+  }
+
+  // Fallback (e.g., boss_sovereign dynamic pools): deterministic fixed rotation instead of random
   if (oneShotMove) {
-    const cadence = b.enraged || (b.phase || 1) >= 2 ? 3 : 4;
+    const cadence = phase >= 2 ? 3 : 4;
     const dueNow = Boolean(b._oneShotDeferred || b.moveCounter % cadence === 0);
     if (dueNow && b.lastMove !== oneShotMove) {
       if (nctx && isAnotherBossInOneShot(nctx, b)) {
@@ -6163,9 +6647,9 @@ function pickBossMove(b, normalMoves, oneShotMove = null, forceMove = null, nctx
     b.lastMove = forceMove;
     return forceMove;
   }
-  const filtered = normalMoves.filter((m) => m !== b.lastMove);
-  const pool = filtered.length > 0 ? filtered : normalMoves;
-  const pick = pool[(b.moveCounter + Math.floor(rand(0, pool.length))) % pool.length];
+  const idx = (b.patternStep || 0) % normalMoves.length;
+  b.patternStep = (idx + 1) % normalMoves.length;
+  const pick = normalMoves[idx];
   b.lastMove = pick;
   return pick;
 }
@@ -10615,7 +11099,45 @@ export function updateEnemiesSystem(ctx, dt) {
         : 1.0;
     e.speed = baseEffSpeed * flinchDamp;
 
-    const handler = ARCHETYPE_HANDLERS[e.type];
+    if (e.punishTimer > 0) e.punishTimer = Math.max(0, e.punishTimer - dt);
+
+    // Unified 3-phase progression for Major Bosses (<=66% P2, <=33% P3) & 2-phase for Wardens (<=55% P2)
+    if (e.isMajorBoss && e.type !== 'boss_sovereign' && e.maxHp > 0) {
+      const hpFrac = e.hp / e.maxHp;
+      if ((e.phase || 1) < 2 && hpFrac <= 0.66) {
+        e.phase = 2;
+        e.enraged = true;
+        e.phaseSpeedMult = Math.max(e.phaseSpeedMult || 1, 1.08);
+        nctx.sfx?.bossPhaseChange?.();
+        triggerBossPhaseBurst(nctx, e, { color: '#e02443', maxR: 210, staggerImmune: 1.5, shake: 5.5 });
+      } else if ((e.phase || 1) < 3 && hpFrac <= 0.33) {
+        e.phase = 3;
+        e.enraged = true;
+        e.phaseSpeedMult = Math.max(e.phaseSpeedMult || 1, 1.18);
+        nctx.sfx?.bossPhaseChange?.();
+        triggerBossPhaseBurst(nctx, e, { color: '#c79bff', maxR: 245, staggerImmune: 1.6, shake: 6.2 });
+      }
+    } else if (e.isWarden && e.maxHp > 0) {
+      const hpFrac = e.hp / e.maxHp;
+      if ((e.phase || 1) < 2 && hpFrac <= 0.55) {
+        e.phase = 2;
+        e.enraged = true;
+        e.phaseSpeedMult = Math.max(e.phaseSpeedMult || 1, 1.1);
+        nctx.sfx?.bossPhaseChange?.();
+        triggerBossPhaseBurst(nctx, e, { color: '#ff9836', maxR: 190, staggerImmune: 1.3, shake: 5.0 });
+      }
+    }
+
+    // Hold boss during brief invulnerable phase-transition roar
+    if ((e.phaseRoarTimer || 0) > 0) {
+      e.phaseRoarTimer = Math.max(0, e.phaseRoarTimer - dt);
+      e.steerVx = 0;
+      e.steerVy = 0;
+      if (e.type === 'boss_sovereign') updateSovereignOrbitingMoons(e, dt);
+      continue;
+    }
+
+        const handler = ARCHETYPE_HANDLERS[e.type];
     if (handler) {
       if (typeof handler === 'function') {
         handler(nctx, e, dt, director);
@@ -10629,105 +11151,24 @@ export function updateEnemiesSystem(ctx, dt) {
       triggerBossPhaseBurst(nctx, e, e._deferredPhaseBurstOpts);
     }
 
-    // Soft enemy-enemy separation (never push an active token-holding attacker out of its hit reach!)
-    const eSt = String(e.aiState || '');
-    const eAttacker = Boolean(
-      e.isBoss ||
-        (e.tokenHeld || 0) > 0 ||
-        eSt === 'approach' ||
-        eSt.includes('windup') ||
-        eSt.includes('strike') ||
-        eSt.endsWith('_act')
-    );
-    for (let j = i + 1; j < enemies.length; j++) {
-      const o = enemies[j];
-      if (!o || o.dead || (e.z || 0) > 20 || (o.z || 0) > 20) continue;
-      const dx = e.x - o.x;
-      const dy = e.y - o.y;
-      const d = Math.hypot(dx, dy);
-      const minD = (e.radius || 15) + (o.radius || 15) + 4;
-      if (d < minD && d > 0.01) {
-        const overlap = minD - d;
-        const nx = dx / d;
-        const ny = dy / d;
-        const oSt = String(o.aiState || '');
-        const oAttacker = Boolean(
-          o.isBoss ||
-            (o.tokenHeld || 0) > 0 ||
-            oSt === 'approach' ||
-            oSt.includes('windup') ||
-            oSt.includes('strike') ||
-            oSt.endsWith('_act')
-        );
-
-        if (eAttacker && !oAttacker) {
-          if (!o.isBoss) {
-            o.x -= nx * overlap;
-            o.y -= ny * overlap;
-          }
-        } else if (oAttacker && !eAttacker) {
-          if (!e.isBoss) {
-            e.x += nx * overlap;
-            e.y += ny * overlap;
-          }
-        } else if (eAttacker && oAttacker) {
-          // Two active attackers separate softly & purely perpendicular to target vector so neither is pushed back out of reach
-          const tgt = e.currentTarget || o.currentTarget || living[0];
-          let sx = nx;
-          let sy = ny;
-          if (tgt) {
-            const tx = tgt.x - (e.x + o.x) * 0.5;
-            const ty = tgt.y - (e.y + o.y) * 0.5;
-            const tl = Math.hypot(tx, ty);
-            if (tl > 1) {
-              const ux = tx / tl;
-              const uy = ty / tl;
-              const dot = nx * ux + ny * uy;
-              sx = nx - ux * dot;
-              sy = ny - uy * dot;
-              const sl = Math.hypot(sx, sy);
-              if (sl > 0.05) {
-                sx /= sl;
-                sy /= sl;
-              } else {
-                sx = -uy;
-                sy = ux;
-              }
-            }
-          }
-          const sidePush = overlap * 0.25;
-          if (!e.isBoss) {
-            e.x += sx * sidePush;
-            e.y += sy * sidePush;
-          }
-          if (!o.isBoss) {
-            o.x -= sx * sidePush;
-            o.y -= sy * sidePush;
-          }
-        } else {
-          const push = overlap * 0.5;
-          if (!e.isBoss) {
-            e.x += nx * push;
-            e.y += ny * push;
-          }
-          if (!o.isBoss) {
-            o.x -= nx * push;
-            o.y -= ny * push;
-          }
-        }
-      }
-    }
-
-    // Smooth tangential corner-slide integration
+    // Weighty per-archetype knockback integration & damping
+    const phys = getArchetypePhysics(e);
+    const kbSpeed = Math.hypot(e.vx || 0, e.vy || 0);
     const slideRes = moveAndSlideEntity(
       e,
       (e.vx || 0) * dt,
       (e.vy || 0) * dt,
       nctx.arena
     );
-    const damp = Math.exp(-8.5 * dt);
+    const damp = Math.exp(-phys.kbDamp * dt);
     e.vx = (e.vx || 0) * damp;
     e.vy = (e.vy || 0) * damp;
+    if (Math.abs(e.vx) < 1.5) e.vx = 0;
+    if (Math.abs(e.vy) < 1.5) e.vy = 0;
+    // Crisp pixel dust skid sparks on weighty knockback slide
+    if (kbSpeed > 185 && Math.random() < dt * 16) {
+      nctx.spawnPixels(e.x, e.y + (e.radius || 14) * 0.5, 1, '#9c8f96', 48);
+    }
     if (e.type === 'boss_sovereign') {
       updateSovereignOrbitingMoons(e, 0);
     }
@@ -10772,7 +11213,84 @@ export function updateEnemiesSystem(ctx, dt) {
     }
   }
 
-  // Update delayed tectonic fissures, smoldering chain-scorch rings & Plague Thurifer miasma waves
+  // Two-pass mass-weighted enemy-enemy separation + bounds/pillar re-clamp (zero allocations, prevents stacking)
+  const sepCount = enemies.length;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < sepCount; i++) {
+      const a = enemies[i];
+      if (!a || a.dead || a.hp <= 0 || (a.z || 0) > 20) continue;
+      const aPhys = getArchetypePhysics(a);
+      const aSt = String(a.aiState || '');
+      const aAtk = Boolean(
+        a.isBoss ||
+          (a.tokenHeld || 0) > 0 ||
+          aSt === 'approach' ||
+          aSt.includes('windup') ||
+          aSt.includes('strike') ||
+          aSt.endsWith('_act')
+      );
+      for (let j = i + 1; j < sepCount; j++) {
+        const b = enemies[j];
+        if (!b || b.dead || b.hp <= 0 || (b.z || 0) > 20) continue;
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        const minD = (a.radius || 15) + (b.radius || 15) + 3;
+        const distSq = dx * dx + dy * dy;
+        if (distSq >= minD * minD) continue;
+
+        let nx, ny, d;
+        if (distSq > 1e-4) {
+          d = Math.sqrt(distSq);
+          nx = dx / d;
+          ny = dy / d;
+        } else {
+          // Deterministic golden-angle unstack when two enemies share exact coordinates
+          const ang = (i * 2.39996 + j * 1.61803) % TAU;
+          d = 0;
+          nx = Math.cos(ang);
+          ny = Math.sin(ang);
+        }
+
+        const overlap = minD - d;
+        const bPhys = getArchetypePhysics(b);
+        const bSt = String(b.aiState || '');
+        const bAtk = Boolean(
+          b.isBoss ||
+            (b.tokenHeld || 0) > 0 ||
+            bSt === 'approach' ||
+            bSt.includes('windup') ||
+            bSt.includes('strike') ||
+            bSt.endsWith('_act')
+        );
+
+        let wA = bPhys.mass / (aPhys.mass + bPhys.mass);
+        let wB = aPhys.mass / (aPhys.mass + bPhys.mass);
+        if (a.isBoss && !b.isBoss) { wA = 0; wB = 1; }
+        else if (b.isBoss && !a.isBoss) { wA = 1; wB = 0; }
+        else if (aAtk && !bAtk) { wA *= 0.25; wB = 1 - wA; }
+        else if (bAtk && !aAtk) { wB *= 0.25; wA = 1 - wB; }
+
+        const stiffness = pass === 0 ? 0.72 : 0.55;
+        const push = overlap * stiffness;
+        if (wA > 0) {
+          a.x += nx * push * wA;
+          a.y += ny * push * wA;
+        }
+        if (wB > 0) {
+          b.x -= nx * push * wB;
+          b.y -= ny * push * wB;
+        }
+      }
+    }
+    // Re-clamp against arena walls & stone pillars so separation never clips into geometry
+    for (let i = 0; i < sepCount; i++) {
+      const e = enemies[i];
+      if (!e || e.dead || e.hp <= 0 || (e.z || 0) > 20) continue;
+      resolveArenaBoundsAndPillars(e, nctx.arena);
+    }
+  }
+
+    // Update delayed tectonic fissures, smoldering chain-scorch rings & Plague Thurifer miasma waves
   updateEnemyArenaEffects(nctx, dt);
   updateMiasmaWaves(nctx, dt);
 
@@ -11665,5 +12183,263 @@ export function drawEnemyExtraVfx(ctx, g) {
     if (handler && typeof handler.drawExtraVfx === 'function') {
       handler.drawExtraVfx(nctx, e, canvasCtx);
     }
+
+    // 8. Crisp Pixel Charge-Up Animations, Parry-Timing White Flash, Phase Roar & Punish Indicator
+    drawPixelChargeUpVfx(canvasCtx, e, time);
   }
 }
+
+// Crisp pixel-art charge-up & windup animations matching public/projectiles.js palette
+// (dark #09070b outlines, integer pixel grid, no gradients/glows/blur)
+function drawPixelStarGlint(g, cx, cy, armLen, coreCol, rimCol) {
+  const ix = Math.round(cx);
+  const iy = Math.round(cy);
+  const a = Math.max(2, Math.round(armLen));
+  // Dark pixel outline cross
+  g.fillStyle = '#09070b';
+  g.fillRect(ix - a - 1, iy - 2, (a + 1) * 2 + 1, 5);
+  g.fillRect(ix - 2, iy - a - 1, 5, (a + 1) * 2 + 1);
+  // Colored arms
+  g.fillStyle = rimCol;
+  g.fillRect(ix - a, iy - 1, a * 2 + 1, 3);
+  g.fillRect(ix - 1, iy - a, 3, a * 2 + 1);
+  // Bright pixel core
+  g.fillStyle = coreCol;
+  g.fillRect(ix - 1, iy - 1, 3, 3);
+}
+
+function drawPixelChargeUpVfx(g, e, time) {
+  // A. Boss/Warden Phase-Transition Invulnerable Roar Pixel Ring + Rune Shards
+  if ((e.phaseRoarTimer || 0) > 0) {
+    const prog = clamp(1 - e.phaseRoarTimer / 1.15, 0, 1);
+    const ix = Math.round(e.x);
+    const iy = Math.round(e.y - 6);
+    const r = Math.round(22 + prog * 68);
+    const col = (e.phase || 2) >= 3 ? '#c79bff' : '#f22038';
+    const hi = (e.phase || 2) >= 3 ? '#f8f4f4' : '#f4cc7a';
+    // Stepped pixel octagon ring (16 pixel dots on ring perimeter)
+    const steps = 16;
+    for (let k = 0; k < steps; k++) {
+      const ang = (k / steps) * TAU + prog * 1.6;
+      const px = Math.round(ix + Math.cos(ang) * r);
+      const py = Math.round(iy + Math.sin(ang) * r * 0.72);
+      g.fillStyle = '#09070b';
+      g.fillRect(px - 2, py - 2, 5, 5);
+      g.fillStyle = k % 2 === 0 ? hi : col;
+      g.fillRect(px - 1, py - 1, 3, 3);
+    }
+    // Floating pixel roar crown
+    const pulse = Math.floor(time * 16) % 2 === 0;
+    drawPixelStarGlint(g, ix, iy - (e.radius || 22) - 10, pulse ? 7 : 5, '#ffffff', hi);
+    return;
+  }
+
+  // B. Boss/Warden Punish Window Vulnerable Indicator (golden pixel stagger chevron + cracks)
+  if ((e.punishTimer || 0) > 0 && !e.dead) {
+    const ix = Math.round(e.x);
+    const iy = Math.round(e.y - (e.radius || 20) * 1.75 - 12);
+    const bob = Math.floor(time * 10) % 2 === 0 ? 0 : -2;
+    // Crisp dark-outlined golden pixel chevron pointing down ("PUNISH NOW")
+    g.fillStyle = '#09070b';
+    g.fillRect(ix - 8, iy + bob - 1, 17, 5);
+    g.fillRect(ix - 5, iy + bob + 3, 11, 4);
+    g.fillRect(ix - 2, iy + bob + 6, 5, 3);
+    g.fillStyle = '#f4cc7a';
+    g.fillRect(ix - 7, iy + bob, 15, 3);
+    g.fillRect(ix - 4, iy + bob + 3, 9, 2);
+    g.fillStyle = '#fff4d6';
+    g.fillRect(ix - 1, iy + bob + 5, 3, 2);
+    // Subtle pulsing ground vulnerability ticks
+    const gr = Math.round((e.radius || 22) + 6);
+    for (let k = 0; k < 4; k++) {
+      const a = k * (Math.PI * 0.5) + Math.PI * 0.25;
+      const gx = Math.round(e.x + Math.cos(a) * gr);
+      const gy = Math.round(e.y + 4 + Math.sin(a) * gr * 0.55);
+      g.fillStyle = '#09070b';
+      g.fillRect(gx - 2, gy - 2, 4, 4);
+      g.fillStyle = '#f4cc7a';
+      g.fillRect(gx - 1, gy - 1, 2, 2);
+    }
+  }
+
+  // C. Active Windup / Charge-Up Animations + Consistent ~100ms Pre-Release White Parry Flash
+  const st = String(e.aiState || '');
+  if (!st.includes('windup')) return;
+  const dur = e.windupDuration > 0 ? e.windupDuration : 0.6;
+  const rem = Math.max(0, e.aiTimer || 0);
+  if (rem <= 0) return;
+
+  const prog = clamp(1 - rem / dur, 0, 1);
+  const isParryFlash = rem <= 0.105; // Consistent ~100ms crisp white flash for learnable parry timing
+  const ang =
+    typeof e.strikeAngle === 'number' && !Number.isNaN(e.strikeAngle)
+      ? e.strikeAngle
+      : (e.facing || 1) >= 0
+      ? 0
+      : Math.PI;
+  const reach = (e.radius || 15) + 6;
+  const hx = Math.round(e.x + Math.cos(ang) * reach);
+  const hy = Math.round(e.y - 10 + Math.sin(ang) * (reach * 0.65));
+
+  const type = e.type;
+
+  // 1. Casters: Forming Pixel Sigil Glyph + Inward Pixel Sparks
+  if (
+    type === 'acolyte' ||
+    type === 'chanter' ||
+    type === 'boss_archon' ||
+    type === 'midboss_prior' ||
+    type === 'boss_sovereign'
+  ) {
+    const isViolet = type === 'chanter' || type === 'boss_archon' || type === 'boss_sovereign';
+    const colMid = isViolet ? '#8d54d9' : '#b81226';
+    const colHi = isViolet ? '#c79bff' : '#f22038';
+    const glyphR = Math.max(5, Math.round((1 - prog * 0.55) * (e.isBoss ? 22 : 13)));
+    // 4-point pixel diamond glyph corners snapping inward
+    for (let k = 0; k < 4; k++) {
+      const a = k * (Math.PI * 0.5) + prog * 1.1;
+      const gx = Math.round(hx + Math.cos(a) * glyphR);
+      const gy = Math.round(hy + Math.sin(a) * glyphR);
+      g.fillStyle = '#09070b';
+      g.fillRect(gx - 2, gy - 2, 5, 5);
+      g.fillStyle = prog > 0.6 ? colHi : colMid;
+      g.fillRect(gx - 1, gy - 1, 3, 3);
+    }
+    // Gathering pixel sparks spiraling into the sigil center
+    for (let s = 0; s < 4; s++) {
+      const sp = (prog * 1.8 + s * 0.25) % 1;
+      const sr = Math.round((1 - sp) * (e.isBoss ? 26 : 16));
+      const sa = s * (Math.PI * 0.5) + sp * 2.4;
+      const sx = Math.round(hx + Math.cos(sa) * sr);
+      const sy = Math.round(hy + Math.sin(sa) * sr);
+      g.fillStyle = '#09070b';
+      g.fillRect(sx - 1, sy - 1, 3, 3);
+      g.fillStyle = sp > 0.65 ? '#fff4d6' : colHi;
+      g.fillRect(sx, sy, 2, 2);
+    }
+  }
+  // 2. Crossbow: Crisp Bowstring Draw Tension + Steel Bolt Glint + Sight Ticks
+  else if (type === 'crossbow') {
+    const pull = Math.round(prog * 7);
+    const bx = Math.round(hx - Math.cos(ang) * (4 + pull));
+    const by = Math.round(hy - Math.sin(ang) * (4 + pull));
+    const px = -Math.sin(ang);
+    const py = Math.cos(ang);
+    // Bowstring draw line endpoints
+    const limb = 7;
+    const x1 = Math.round(hx + px * limb);
+    const y1 = Math.round(hy + py * limb);
+    const x2 = Math.round(hx - px * limb);
+    const y2 = Math.round(hy - py * limb);
+    g.save();
+    g.strokeStyle = '#09070b';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(x1, y1);
+    g.lineTo(bx, by);
+    g.lineTo(x2, y2);
+    g.stroke();
+    g.strokeStyle = prog > 0.7 ? '#fff4d6' : '#d0c8cc';
+    g.lineWidth = 1;
+    g.stroke();
+    g.restore();
+    // Steel bolt tip glint + 2 aim ticks
+    drawPixelStarGlint(g, hx, hy, 2 + Math.round(prog * 3), '#ffffff', '#ffd69c');
+    for (let t = 1; t <= 2; t++) {
+      const tx = Math.round(hx + Math.cos(ang) * (t * 22));
+      const ty = Math.round(hy + Math.sin(ang) * (t * 22));
+      g.fillStyle = '#09070b';
+      g.fillRect(tx - 1, ty - 1, 3, 3);
+      g.fillStyle = '#f22038';
+      g.fillRect(tx, ty, 2, 2);
+    }
+  }
+  // 3. Lancer & Sentinels: Lance Tip Glint + Dashed Pixel Ground Line
+  else if (type === 'lancer' || type === 'midboss_sentinels') {
+    const tipX = Math.round(e.x + Math.cos(ang) * (reach + 10));
+    const tipY = Math.round(e.y - 8 + Math.sin(ang) * (reach * 0.65));
+    // Crisp dashed pixel ground line along the charge lane
+    const lineLen = type === 'midboss_sentinels' ? 230 : 185;
+    const step = 14;
+    for (let d = 22; d < lineLen; d += step) {
+      const lx = Math.round(e.x + Math.cos(ang) * d);
+      const ly = Math.round(e.y + 4 + Math.sin(ang) * d);
+      g.fillStyle = '#09070b';
+      g.fillRect(lx - 2, ly - 2, 5, 5);
+      g.fillStyle = prog > 0.72 ? '#fff4d6' : '#f4cc7a';
+      g.fillRect(lx - 1, ly - 1, 3, 3);
+    }
+    // Lance tip 4-point pixel star glint
+    drawPixelStarGlint(g, tipX, tipY, 3 + Math.round(prog * 4), '#ffffff', '#f4cc7a');
+  }
+  // 4. Bomber: Held Pixel Bomb + Sputtering Hopping Fuse Spark
+  else if (type === 'bomber') {
+    const bx = Math.round(e.x + (e.facing || 1) * 7);
+    const by = Math.round(e.y - 24);
+    // Crisp dark-outlined pixel bomb orb
+    g.fillStyle = '#09070b';
+    g.fillRect(bx - 5, by - 5, 10, 10);
+    g.fillStyle = '#3a2d36';
+    g.fillRect(bx - 4, by - 4, 8, 8);
+    g.fillStyle = '#70606b';
+    g.fillRect(bx - 3, by - 3, 3, 3);
+    // Sputtering fuse spark hopping on integer grid
+    const tick = Math.floor(time * 22);
+    const fx = bx + 2 + ((tick % 3) - 1);
+    const fy = by - 6 - (tick % 2);
+    g.fillStyle = '#09070b';
+    g.fillRect(fx - 2, fy - 2, 5, 5);
+    g.fillStyle = tick % 2 === 0 ? '#ffd69c' : '#e86830';
+    g.fillRect(fx - 1, fy - 1, 3, 3);
+    g.fillStyle = '#ffffff';
+    g.fillRect(fx, fy, 1, 1);
+  }
+  // 5. Heavy & Fast Melee / Bosses: Gathering Pixel Sparks into Weapon + Weapon Glint
+  else {
+    const isHeavy =
+      type === 'executioner' ||
+      type === 'knight' ||
+      type === 'shieldbearer' ||
+      type === 'boss_warden' ||
+      type === 'boss_reaper' ||
+      type === 'midboss_gatekeeper' ||
+      type === 'midboss_inquisitor';
+    const rimCol = isHeavy ? '#f4cc7a' : type === 'wraith' ? '#c79bff' : '#f22038';
+    const sparkCount = e.isBoss ? 6 : 4;
+    const maxR = e.isBoss ? 28 : isHeavy ? 20 : 15;
+    for (let s = 0; s < sparkCount; s++) {
+      const sp = (prog * 1.6 + s / sparkCount) % 1;
+      const sr = Math.round((1 - sp) * maxR);
+      const sa = ang + (s - sparkCount * 0.5) * 0.7 + sp * 1.2;
+      const sx = Math.round(hx + Math.cos(sa) * sr);
+      const sy = Math.round(hy + Math.sin(sa) * sr);
+      g.fillStyle = '#09070b';
+      g.fillRect(sx - 1, sy - 1, 3, 3);
+      g.fillStyle = sp > 0.7 ? '#fff4d6' : rimCol;
+      g.fillRect(sx, sy, 2, 2);
+    }
+    if (prog > 0.45) {
+      drawPixelStarGlint(g, hx, hy, isHeavy ? 4 : 3, '#fff4d6', rimCol);
+    }
+  }
+
+  // Consistent ~100ms Pre-Release White Pixel Flash (learnable parry timing cue across all attacks)
+  if (isParryFlash) {
+    const flashArm = e.isBoss ? 9 : 6;
+    drawPixelStarGlint(g, hx, hy, flashArm, '#ffffff', '#fff4d6');
+    // Crisp white pixel ring corner brackets around strike point
+    const br = e.isBoss ? 12 : 8;
+    g.fillStyle = '#09070b';
+    g.fillRect(hx - br - 1, hy - br - 1, 4, 4);
+    g.fillRect(hx + br - 2, hy - br - 1, 4, 4);
+    g.fillRect(hx - br - 1, hy + br - 2, 4, 4);
+    g.fillRect(hx + br - 2, hy + br - 2, 4, 4);
+    g.fillStyle = '#ffffff';
+    g.fillRect(hx - br, hy - br, 2, 2);
+    g.fillRect(hx + br - 1, hy - br, 2, 2);
+    g.fillRect(hx - br, hy + br - 1, 2, 2);
+    g.fillRect(hx + br - 1, hy + br - 1, 2, 2);
+  }
+}
+
+
