@@ -191,6 +191,7 @@ export function serializeLocalPlayerState(pl) {
     iframes: round3(pl.iframes || 0),
     hurtFlash: round3(pl.hurtFlash || 0),
     empowered: Boolean(pl.empowered),
+    inMenu: Boolean(pl.inMenu),
     attackState: pl.attackState || 'none',
     attackKind: pl.attackKind || 'none',
     comboStage: clamp(Math.round(pl.comboStage || 1), 1, 3),
@@ -318,6 +319,8 @@ export function applyRemotePeerState(targetPl, incomingState, isAuthoritativeVit
   if (typeof incomingState.animTime === 'number' && !Number.isFinite(targetPl.animTime)) {
     targetPl.animTime = incomingState.animTime;
   }
+
+  if (typeof incomingState.inMenu === 'boolean') targetPl.inMenu = incomingState.inMenu;
 
   if (isAuthoritativeVitals) {
     if (typeof incomingState.hp === 'number') {
@@ -478,6 +481,7 @@ export function serializeWorldSnapshot(state) {
       empowered: Boolean(p.empowered),
       iframes: round3(p.iframes || 0),
       shieldActive: Boolean(p.shieldActive),
+      inMenu: Boolean(p.inMenu),
       shieldEndurance: round1(p.shieldEndurance ?? 100),
       shieldLockoutTimer: round3(p.shieldLockoutTimer || 0)
     });

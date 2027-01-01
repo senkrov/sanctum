@@ -2386,6 +2386,7 @@ import {
     statHero: document.getElementById('stat-hero'),
     statWave: document.getElementById('stat-wave'),
     statTime: document.getElementById('stat-time'),
+    statTimeLabel: document.getElementById('stat-time-label'),
     statKills: document.getElementById('stat-kills'),
     statPb: document.getElementById('stat-pb'),
     submitRunBox: document.getElementById('submit-run-box'),
@@ -2454,6 +2455,8 @@ import {
     setMusicVol: document.getElementById('set-music-vol'),
     setMusicVal: document.getElementById('set-music-val'),
     setReduceMotion: document.getElementById('set-reduce-motion'),
+    setFullscreenRow: document.getElementById('set-fullscreen-row'),
+    setFullscreenToggle: document.getElementById('set-fullscreen-toggle'),
     rotatePrompt: document.getElementById('rotate-prompt'),
     btnRotateFs: document.getElementById('btn-rotate-fs'),
     btnRotateDismiss: document.getElementById('btn-rotate-dismiss'),
@@ -2550,6 +2553,36 @@ import {
       ui.setReduceMotion.setAttribute('aria-pressed', String(userSettings.reduceMotion));
       ui.setReduceMotion.classList.toggle('is-on', userSettings.reduceMotion);
     }
+    syncSettingsFullscreenRow();
+  }
+
+  function isFullscreenSupported() {
+    const docEl = document.documentElement;
+    return Boolean(
+      document.fullscreenEnabled ||
+      document.webkitFullscreenEnabled ||
+      document.mozFullScreenEnabled ||
+      document.msFullscreenEnabled ||
+      (docEl && (
+        typeof docEl.requestFullscreen === 'function' ||
+        typeof docEl.webkitRequestFullscreen === 'function' ||
+        typeof docEl.mozRequestFullScreen === 'function' ||
+        typeof docEl.msRequestFullscreen === 'function'
+      ))
+    );
+  }
+
+  function syncSettingsFullscreenRow() {
+    const supported = isFullscreenSupported();
+    if (ui.setFullscreenRow) {
+      ui.setFullscreenRow.classList.toggle('hidden', !supported);
+    }
+    if (ui.setFullscreenToggle) {
+      const active = typeof isFullscreenActive === 'function' ? isFullscreenActive() : false;
+      ui.setFullscreenToggle.textContent = active ? 'ON' : 'OFF';
+      ui.setFullscreenToggle.setAttribute('aria-pressed', String(active));
+      ui.setFullscreenToggle.classList.toggle('is-on', active);
+    }
   }
 
   function applyUserSettings() {
@@ -2584,18 +2617,34 @@ import {
     sfx.setHealthMuffle(hpFraction);
   }
 
+  function isModalVisible(el) {
+    return Boolean(el && !el.classList.contains('hidden'));
+  }
+
   function openSettingsModal(returnScreen) {
     settingsReturnScreen = returnScreen || null;
+    if (settingsReturnScreen === ui.pauseScreen && !net.active && state.mode === 'playing') {
+      state.mode = 'paused';
+    }
     if (settingsReturnScreen) settingsReturnScreen.classList.add('hidden');
     syncSettingsDom();
     ui.settingsScreen?.classList.remove('hidden');
+    if (ui.settingsScreen) setModalSelection(ui.settingsScreen, ui.btnSettingsDone);
   }
 
   function closeSettingsModal() {
     ui.settingsScreen?.classList.add('hidden');
     if (settingsReturnScreen) {
-      settingsReturnScreen.classList.remove('hidden');
+      const target = settingsReturnScreen;
       settingsReturnScreen = null;
+      if (target === ui.pauseScreen) {
+        if (net.active) state.coopMenuOpen = true;
+        else if (state.mode === 'playing') state.mode = 'paused';
+      }
+      target.classList.remove('hidden');
+      if (target === ui.pauseScreen) {
+        setModalSelection(ui.pauseScreen, ui.btnResume);
+      }
     }
   }
 
@@ -2961,6 +3010,7 @@ import {
     currentWaveIsBoss: false,
     currentWaveIsWarden: false,
     waveBannerTimer: 0,
+    deathPendingTimer: 0,
     pendingGroups: [],
     spawnRifts: [],
     waveClock: 0,
@@ -3157,7 +3207,7 @@ import {
 
   function setLobbyRoomHint(message = '', kind = '') {
     if (!ui.lobbyRoomHint) return;
-    if (!message || kind !== 'error') {
+    if (!message) {
       ui.lobbyRoomHint.textContent = '';
       ui.lobbyRoomHint.className = 'lobby-room-hint hidden';
       return;
@@ -3533,7 +3583,19 @@ import {
       ui.btnLaunchCoop.disabled = !hostCanLaunch;
     }
 
-    setLobbyRoomHint('');
+    if (net.isHost) {
+      if (!hostCanLaunch && roster.length > 1) {
+        setLobbyRoomHint('WAITING FOR ALLIES TO READY', '');
+      } else if (roster.length > 1) {
+        setLobbyRoomHint('PARTY READY — LAUNCH', 'ready');
+      } else {
+        setLobbyRoomHint('');
+      }
+    } else if (!net.ready) {
+      setLobbyRoomHint('TAP YOUR CARD TO READY UP', '');
+    } else {
+      setLobbyRoomHint('READY — WAITING FOR HOST', 'ready');
+    }
   }
 
   function clearRoomQueryFromUrl() {
@@ -3607,6 +3669,7 @@ import {
     state.shakeX = 0;
     state.shakeY = 0;
     state.waveBannerTimer = 0;
+    state.deathPendingTimer = 0;
     state.parryAlertActive = false;
     state.lockedTarget = null;
     state._bossDropWaveLedger = null;
@@ -4057,8 +4120,9 @@ import {
             }
             player.hp = ps.hp;
           }
+          const recentlyRevived = now - (player._revivedAt || 0) < 480;
           if (typeof ps.downed === 'boolean') {
-            if (ps.downed && !player.downed) {
+            if (ps.downed && !player.downed && !recentlyRevived) {
               player.downed = true;
               player.hp = 0;
               player.shieldActive = false;
@@ -4069,11 +4133,13 @@ import {
       if (net.active || state.players.length > 1) state.youTagTimer = 2.2;
             }
           }
-          if (typeof ps.reviveProgress === 'number') {
+          if (typeof ps.reviveProgress === 'number' && !(recentlyRevived && ps.downed)) {
             if (ps.reviveProgress > (player.reviveProgress || 0) + 0.04) sfx.reviveRingTick(ps.reviveProgress);
             player.reviveProgress = ps.reviveProgress;
           }
-          if (typeof ps.reviveRescuers === 'number') player.reviveRescuers = ps.reviveRescuers;
+          if (typeof ps.reviveRescuers === 'number' && !(recentlyRevived && ps.downed)) {
+            player.reviveRescuers = ps.reviveRescuers;
+          }
           if (
             typeof ps.empowered === 'boolean' &&
             now - (player._localEmpowerChangeAt || 0) > 240
@@ -4086,10 +4152,12 @@ import {
             if (ps.hp < pl.hp) pl.hurtFlash = Math.max(pl.hurtFlash || 0, 0.18);
             pl.hp = ps.hp;
           }
-          if (typeof ps.downed === 'boolean') pl.downed = ps.downed;
-          if (typeof ps.reviveProgress === 'number') pl.reviveProgress = ps.reviveProgress;
-          if (typeof ps.reviveRescuers === 'number') pl.reviveRescuers = ps.reviveRescuers;
+          const peerRecentlyRevived = now - (pl._revivedAt || 0) < 480;
+          if (typeof ps.downed === 'boolean' && !(peerRecentlyRevived && ps.downed)) pl.downed = ps.downed;
+          if (typeof ps.reviveProgress === 'number' && !(peerRecentlyRevived && ps.downed)) pl.reviveProgress = ps.reviveProgress;
+          if (typeof ps.reviveRescuers === 'number' && !(peerRecentlyRevived && ps.downed)) pl.reviveRescuers = ps.reviveRescuers;
           if (typeof ps.empowered === 'boolean') pl.empowered = ps.empowered;
+          if (typeof ps.inMenu === 'boolean') pl.inMenu = ps.inMenu;
           if (!pl._netLastUpdate || now - pl._netLastUpdate > 140) {
             if (typeof ps.x === 'number' && typeof ps.y === 'number') {
               pl._netTargetX = ps.x;
@@ -4616,7 +4684,8 @@ import {
           triggerHudHitJolt();
           subtleFlash(
             unblockable ? 'rgba(205, 48, 255, 0.36)' : 'rgba(210, 16, 40, 0.34)',
-            0.9
+            0.8,
+            clamp((dmg || 20) / Math.max(1, target.maxHp || 100), 0.1, 1)
           );
           addShake(dmg >= 45 ? 6 : 5);
           addHitstop(dmg >= 45 ? 0.055 : 0.035);
@@ -4742,6 +4811,7 @@ import {
         if (!target) break;
         const hp = Math.max(1, Math.round(Number(msg.hp) || 40));
         if (typeof msg.maxHp === 'number' && msg.maxHp > 0) target.maxHp = msg.maxHp;
+        target._revivedAt = performance.now();
         target.downed = false;
         target.hp = hp;
         target.hpTrail = hp;
@@ -5522,10 +5592,10 @@ import {
     }
 
     if (!kh.fading) {
-      const shouldFade = (kh.moved && kh.usedCombat && kh.elapsed >= 3.0) || kh.elapsed >= 7.0;
+      const shouldFade = ((kh.moved || kh.usedCombat) && kh.elapsed >= 1.8) || kh.elapsed >= 3.5;
       if (shouldFade) {
         kh.fading = true;
-        kh.fadeTimer = 0.45;
+        kh.fadeTimer = 0.4;
         ui.keycapOverlay?.classList.add('fading');
       }
     } else {
@@ -5546,6 +5616,7 @@ import {
     const showKeycaps = Boolean(
       isPlaying &&
         !state.coopMenuOpen &&
+        !isTouchEnvironment() &&
         state.waveIndex === 0 &&
         input.mode === 'keyboard' &&
         state.keycapHint.active &&
@@ -5568,14 +5639,14 @@ import {
     const safeH = Math.max(1, Number(vh) || 1);
     const isPortrait = safeW < safeH || safeW <= 600;
     if (isPortrait) {
-      return { padX: 8, padY: 12 };
+      return { padX: 2, padY: 8 };
     }
     const isCompactLandscape =
       safeH <= 520 || (input.mode === 'touch' && Math.min(safeW, safeH) <= 560);
     if (isCompactLandscape) {
       return { padX: 12, padY: 8 };
     }
-    const desktopPad = clamp(Math.round(Math.min(safeW, safeH) * 0.028), 28, 36);
+    const desktopPad = clamp(Math.round(Math.min(safeW, safeH) * 0.014), 10, 18);
     return { padX: desktopPad, padY: desktopPad };
   }
 
@@ -5621,7 +5692,10 @@ import {
     const width = Math.max(1, Math.min(safeW, Math.round(worldW * scale)));
     const height = Math.max(1, Math.min(safeH, Math.round(worldH * scale)));
     const left = Math.floor((safeW - width) * 0.5);
-    const top = Math.floor((safeH - height) * 0.5);
+    const isPortraitVp = safeW < safeH;
+    const top = isPortraitVp
+      ? Math.max(54, Math.floor((safeH - height) * 0.32))
+      : Math.floor((safeH - height) * 0.5);
     return {
       left,
       top,
@@ -6322,6 +6396,7 @@ import {
   function hidePauseConfirm() {
     pendingPauseConfirm = null;
     ui.pauseConfirmBox?.classList.add('hidden');
+    ui.pauseScreen?.querySelector('.pause-card')?.classList.remove('has-confirm');
     if (ui.pauseScreen && !ui.pauseScreen.classList.contains('hidden')) {
       setModalSelection(ui.pauseScreen, ui.btnResume);
     }
@@ -6330,8 +6405,54 @@ import {
   function requestPauseConfirm(action, msg) {
     pendingPauseConfirm = action;
     if (ui.pauseConfirmMsg) ui.pauseConfirmMsg.textContent = msg;
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
     ui.pauseConfirmBox?.classList.remove('hidden');
+    ui.pauseScreen?.querySelector('.pause-card')?.classList.add('has-confirm');
     if (ui.pauseScreen) setModalSelection(ui.pauseScreen, ui.btnPauseConfirmYes);
+  }
+
+  function openPauseMenu() {
+    hidePauseConfirm();
+    clearKeycapHint();
+    if (net.active) {
+      state.coopMenuOpen = true;
+      resetTouchInputs();
+      syncControlOverlays();
+      ui.btnRestartPause?.classList.toggle('hidden', !net.isHost);
+      if (ui.btnRestartPause) {
+        ui.btnRestartPause.title = 'Return to Lobby';
+        ui.btnRestartPause.setAttribute('aria-label', 'Return to Lobby');
+      }
+      ui.pauseScreen.classList.remove('hidden');
+      setModalSelection(ui.pauseScreen, ui.btnResume);
+    } else if (state.mode === 'playing') {
+      state.mode = 'paused';
+      sfx.uiPause(true);
+      resetTouchInputs();
+      syncControlOverlays();
+      ui.btnRestartPause?.classList.remove('hidden');
+      if (ui.btnRestartPause) {
+        ui.btnRestartPause.title = 'Restart';
+        ui.btnRestartPause.setAttribute('aria-label', 'Restart');
+      }
+      ui.pauseScreen.classList.remove('hidden');
+      setModalSelection(ui.pauseScreen, ui.btnResume);
+    }
+  }
+
+  function closePauseMenu() {
+    hidePauseConfirm();
+    if (net.active) {
+      state.coopMenuOpen = false;
+      ui.pauseScreen.classList.add('hidden');
+      syncControlOverlays();
+    } else if (state.mode === 'paused') {
+      state.mode = 'playing';
+      ui.pauseScreen.classList.add('hidden');
+      syncControlOverlays();
+    }
   }
 
   function returnToTitleScreen() {
@@ -6416,7 +6537,7 @@ import {
       ui.bannerTitle.textContent = state.currentWaveTitle;
       ui.waveBanner.style.opacity = '1';
       ui.waveBanner.classList.remove('hidden');
-      state.waveBannerTimer = 1.0;
+      state.waveBannerTimer = 1.35;
       if (!hasMajorBoss && !hasWarden) ui.bossHud.classList.add('hidden');
 
       const partySize = getEffectivePartySize();
@@ -6684,14 +6805,9 @@ import {
   // --------------------------------------------------------------------------
   // 9. DAMAGE/HEAL-ONLY POP-UPS, PARTICLES & CO-OP COMBAT RESOLUTION
   // --------------------------------------------------------------------------
-  function triggerChromaJolt(angle = 0, px = 2, duration = 0.065) {
-    const cj = state.chromaJolt;
-    if (!cj) return;
-    cj.timer = Math.max(cj.timer || 0, duration);
-    cj.maxTimer = Math.max(0.01, duration);
-    cj.dirX = Math.cos(angle);
-    cj.dirY = Math.sin(angle);
-    cj.px = px;
+  function triggerChromaJolt() {
+    // Disabled to preserve crisp pixel-art sprite readability without RGB channel banding
+    if (state.chromaJolt) state.chromaJolt.timer = 0;
   }
 
   function addShake(amount) {
@@ -6774,14 +6890,20 @@ import {
     }
   }
 
-  function subtleFlash(color, opacity = 0.22) {
+  let flashClearTimer = null;
+  function subtleFlash(color, opacity = 0.22, dmgFrac = 0.25) {
     if (!ui.flash) return;
     if (userSettings.reduceMotion) return;
-    ui.flash.style.background = color;
-    ui.flash.style.opacity = String(opacity);
-    setTimeout(() => {
+    const isUnblockable = String(color).includes('205');
+    const scaled = clamp(0.22 + dmgFrac * 0.55, 0.24, 0.62);
+    const rgb = isUnblockable ? '195, 44, 245' : '210, 18, 42';
+    ui.flash.style.background = `radial-gradient(circle at center, transparent 54%, rgba(${rgb}, ${scaled.toFixed(2)}) 100%)`;
+    ui.flash.style.boxShadow = `inset 0 0 54px rgba(${rgb}, ${(scaled * 0.72).toFixed(2)})`;
+    ui.flash.style.opacity = String(clamp(opacity, 0.35, 0.85));
+    if (flashClearTimer) clearTimeout(flashClearTimer);
+    flashClearTimer = setTimeout(() => {
       if (ui.flash) ui.flash.style.opacity = '0';
-    }, 60);
+    }, 110);
   }
 
   const MAX_PARTICLES = 180;
@@ -7116,7 +7238,11 @@ import {
     sfx.hurt();
     if (targetPlayer === player) {
       triggerHudHitJolt();
-      subtleFlash(unblockable ? 'rgba(205, 48, 255, 0.36)' : 'rgba(210, 16, 40, 0.34)', 0.9);
+      subtleFlash(
+        unblockable ? 'rgba(205, 48, 255, 0.36)' : 'rgba(210, 16, 40, 0.34)',
+        0.8,
+        clamp(finalHpDmg / Math.max(1, targetPlayer.maxHp || 100), 0.1, 1)
+      );
     }
     addShake(finalHpDmg >= 45 ? 6 : 5);
     addHitstop(finalHpDmg >= 45 ? 0.065 : 0.045);
@@ -7181,8 +7307,13 @@ import {
           triggerHostPartyWipe();
           endRun();
         }
-      } else {
-        endRun();
+      } else if (state.deathPendingTimer <= 0) {
+        state.deathPendingTimer = 0.65;
+        sfx.playerDeath();
+        addHitstop(0.08);
+        addShake(7);
+        spawnPixels(targetPlayer.x, targetPlayer.y - 10, 22, '#e02443', 190);
+        spawnPixels(targetPlayer.x, targetPlayer.y - 10, 10, '#f2eadf', 130);
       }
     }
     return true;
@@ -8361,6 +8492,30 @@ import {
       }
     }
 
+    if (state.deathPendingTimer > 0) {
+      state.deathPendingTimer -= dt;
+      const slowDt = dt * 0.25;
+      for (let i = 0; i < state.particles.length; i++) {
+        const pt = state.particles[i];
+        if (!pt) continue;
+        pt.life -= dt;
+        pt.x += (pt.vx || 0) * dt;
+        pt.y += (pt.vy || 0) * dt;
+      }
+      state.particles = state.particles.filter((pt) => pt && pt.life > 0);
+      if (state.shake > 0) {
+        state.shakeX = Math.round(rand(-state.shake, state.shake));
+        state.shakeY = Math.round(rand(-state.shake, state.shake));
+        state.shake = Math.max(0, state.shake - dt * 28);
+      }
+      state.time += slowDt;
+      if (state.deathPendingTimer <= 0) {
+        state.deathPendingTimer = 0;
+        endRun(true);
+      }
+      return;
+    }
+
     if (state.waveBannerTimer > 0) {
       state.waveBannerTimer -= dt;
       if (state.waveBannerTimer <= 0) {
@@ -9464,6 +9619,11 @@ import {
     updateHud();
 
     if (net.active) {
+      player.inMenu = Boolean(
+        state.coopMenuOpen ||
+        isModalVisible(ui.settingsScreen) ||
+        isModalVisible(ui.leaderboardScreen)
+      );
       net.tickSync(dt, player, state);
     }
   }
@@ -9471,10 +9631,11 @@ import {
   // --------------------------------------------------------------------------
   // 13. END SCREEN (FALLEN / PARTY FALLEN) & ENDLESS HUD UPDATES
   // --------------------------------------------------------------------------
-  function endRun() {
+  function endRun(alreadyPlayedDeathSfx = false) {
     state.mode = 'gameover';
+    state.deathPendingTimer = 0;
     state.coopMenuOpen = false;
-    sfx.playerDeath();
+    if (!alreadyPlayedDeathSfx) sfx.playerDeath();
     sfx.gameOver();
     music.playGameOverStinger();
     clearHudIntro();
@@ -9500,18 +9661,27 @@ import {
       ui.btnRetry.textContent = net.active ? 'RETURN TO LOBBY' : 'PLAY AGAIN';
     }
 
-    if (ui.heroResultLabel) ui.heroResultLabel.textContent = 'WAVES CLEARED';
-    if (ui.statHero) ui.statHero.textContent = String(state.wavesCleared);
+    if (state.wavesCleared > 0) {
+      if (ui.heroResultLabel) ui.heroResultLabel.textContent = 'WAVES CLEARED';
+      if (ui.statHero) ui.statHero.textContent = String(state.wavesCleared);
+    } else {
+      if (ui.heroResultLabel) ui.heroResultLabel.textContent = 'WAVE REACHED';
+      if (ui.statHero) ui.statHero.textContent = String(waveNum);
+    }
 
     if (ui.statWave) ui.statWave.textContent = String(state.wavesCleared);
     if (ui.statTime) {
-      ui.statTime.textContent =
-        state.wavesCleared > 0 && state.lastWaveClearTimeMs > 0
-          ? formatRunTime(state.lastWaveClearTimeMs)
-          : '--:--.-';
+      if (state.wavesCleared > 0 && state.lastWaveClearTimeMs > 0) {
+        ui.statTime.textContent = formatRunTime(state.lastWaveClearTimeMs);
+        if (ui.statTimeLabel) ui.statTimeLabel.textContent = 'CLEAR TIME';
+      } else {
+        const survivedMs = Math.max(100, Math.round(state.runElapsedMs || 0));
+        ui.statTime.textContent = formatRunTime(survivedMs);
+        if (ui.statTimeLabel) ui.statTimeLabel.textContent = 'TIME';
+      }
     }
     if (ui.statKills) ui.statKills.textContent = String(state.kills);
-    if (ui.statPb) ui.statPb.textContent = `W${state.pbWavesCleared}`;
+    if (ui.statPb) ui.statPb.textContent = state.pbWavesCleared > 0 ? `W${state.pbWavesCleared}` : '--';
 
     syncTitlePb();
 
@@ -9702,17 +9872,26 @@ import {
       if (isDowned) {
         setClassFlag(rec.hpWrap, 'hidden', true);
         setClassFlag(rec.badge, 'hidden', false);
+        setClassFlag(rec.badge, 'paused', false);
         const revPct = Math.round(clamp(Number(pl.reviveProgress) || 0, 0, 1) * 100);
-        if (revPct > 0) {
+        const activelyReviving = (pl.reviveRescuers || 0) > 0;
+        if (revPct > 0 && activelyReviving) {
           setClassFlag(rec.badge, 'reviving', true);
           setTextVal(rec.badge, `REV ${revPct}%`);
         } else {
           setClassFlag(rec.badge, 'reviving', false);
           setTextVal(rec.badge, 'DOWNED');
         }
+      } else if (pl.inMenu) {
+        setClassFlag(rec.hpWrap, 'hidden', true);
+        setClassFlag(rec.badge, 'hidden', false);
+        setClassFlag(rec.badge, 'reviving', false);
+        setClassFlag(rec.badge, 'paused', true);
+        setTextVal(rec.badge, `P${slot + 1} PAUSED`);
       } else {
         setClassFlag(rec.hpWrap, 'hidden', false);
         setClassFlag(rec.badge, 'hidden', true);
+        setClassFlag(rec.badge, 'paused', false);
         const pct = clamp(Math.round((pl.hp / Math.max(1, pl.maxHp || 100)) * 100), 0, 100);
         setStyleVal(rec.hpFill, 'width', `${pct}%`);
         setStyleVal(rec.hpFill, 'background', palColor);
@@ -9973,7 +10152,8 @@ import {
         const wavesCleared = Math.max(0, Number(row.wavesCleared ?? 0));
         const clearTimeMs = Math.max(0, Number(row.clearTimeMs ?? 0));
         const kills = Math.max(0, Number(row.kills ?? 0));
-        const timeStr = wavesCleared > 0 && clearTimeMs > 0 ? formatRunTime(clearTimeMs) : '--:--.-';
+        const timeStr = wavesCleared > 0 && clearTimeMs > 0 ? formatRunTime(clearTimeMs) : '—';
+        const waveCellClass = wavesCleared > 0 ? `lb-wave-num ${rankClass}` : 'lb-wave-num lb-wave-zero';
 
         return `<div class="lb-row ${rowRankClass} ${highlight}" role="listitem">
           <span class="lb-rank ${rankClass}">${rank}</span>
@@ -9982,7 +10162,7 @@ import {
             ${partyBadge}
           </div>
           <div class="lb-wave-cell">
-            <span class="lb-wave-num ${rankClass}">${wavesCleared}</span>
+            <span class="${waveCellClass}">${wavesCleared}</span>
           </div>
           <span class="lb-time-cell">${timeStr}</span>
           <span class="lb-kills-cell">${kills}</span>
@@ -10025,7 +10205,16 @@ import {
   function closeLeaderboardModal() {
     ui.leaderboardScreen.classList.add('hidden');
     if (previousModalBeforeLb) {
-      previousModalBeforeLb.classList.remove('hidden');
+      const target = previousModalBeforeLb;
+      previousModalBeforeLb = null;
+      if (target === ui.pauseScreen) {
+        if (net.active) state.coopMenuOpen = true;
+        else if (state.mode === 'playing') state.mode = 'paused';
+      }
+      target.classList.remove('hidden');
+      if (target === ui.pauseScreen) {
+        setModalSelection(ui.pauseScreen, ui.btnResume);
+      }
     }
   }
 
@@ -11521,19 +11710,19 @@ import {
     const iy = Math.round(p.y);
     const zOff = Math.round(p.z || 0);
     const spr = atlas.frames.health_drops?.[isLarge ? 1 : 0];
-    const drawSize = isLarge ? 56 : 46;
+    const drawSize = isLarge ? 60 : 44;
     const half = drawSize >> 1;
 
     ctx.save();
     // Crisp floor shadow (shrinks slightly while hopping)
     const shScale = clamp(1 - zOff / 48, 0.55, 1);
-    drawPixelShadow(ix, iy + 7, Math.round((isLarge ? 14 : 10) * shScale), Math.round((isLarge ? 6 : 4) * shScale));
+    drawPixelShadow(ix, iy + 7, Math.round((isLarge ? 16 : 9) * shScale), Math.round((isLarge ? 7 : 4) * shScale));
 
-    // Subtle ground aura so potions remain readable in dense fights
-    ctx.strokeStyle = isLarge ? 'rgba(244, 204, 122, 0.48)' : 'rgba(255, 79, 109, 0.36)';
-    ctx.lineWidth = isLarge ? 2 : 1.5;
+    // Distinct ground ring: gold double-accent for Large, crimson for Small
+    ctx.strokeStyle = isLarge ? 'rgba(244, 204, 122, 0.78)' : 'rgba(255, 79, 109, 0.52)';
+    ctx.lineWidth = isLarge ? 2.5 : 1.5;
     ctx.beginPath();
-    ctx.ellipse(ix, iy + 6, isLarge ? 15 : 11, isLarge ? 6 : 4.5, 0, 0, TAU);
+    ctx.ellipse(ix, iy + 6, isLarge ? 17 : 10, isLarge ? 7 : 4, 0, 0, TAU);
     ctx.stroke();
 
     if (spr) {
@@ -11541,24 +11730,28 @@ import {
       ctx.drawImage(spr, ix - half, iy - drawSize + 10 - zOff, drawSize, drawSize);
     }
 
-    // Subtle periodic pixel glint sparkle on the flask
+    // Periodic pixel glint sparkle on the flask (brighter gold on Large)
     const glintPhase = (state.time * 2.2 + (p.bobSeed || 0)) % 3.2;
-    if (glintPhase < 0.36) {
-      const gx = ix + (isLarge ? 7 : 5);
-      const gy = iy - (isLarge ? 26 : 20) - zOff;
-      ctx.fillStyle = isLarge ? '#fff2f4' : '#ffe6ea';
+    if (glintPhase < 0.42) {
+      const gx = ix + (isLarge ? 8 : 5);
+      const gy = iy - (isLarge ? 28 : 19) - zOff;
+      ctx.fillStyle = isLarge ? '#ffe9a8' : '#ffe6ea';
       ctx.fillRect(gx - 1, gy - 4, 2, 8);
       ctx.fillRect(gx - 4, gy - 1, 8, 2);
     }
 
-    // Clean crisp floor tag
+    // Crisp outlined floor tag
     const labelText = isLarge ? 'FULL' : '+25';
-    ctx.font = '8px "SanctumPixel", monospace';
+    const labelY = iy - drawSize + 8 - zOff;
+    ctx.font = isLarge ? '10px "SanctumPixel", monospace' : '9px "SanctumPixel", monospace';
     ctx.textAlign = 'center';
     ctx.fillStyle = '#09070b';
-    ctx.fillText(labelText, ix + 1, iy - drawSize + 9 - zOff + 1);
-    ctx.fillStyle = isLarge ? '#f4cc7a' : '#ff6b86';
-    ctx.fillText(labelText, ix, iy - drawSize + 9 - zOff);
+    ctx.fillText(labelText, ix - 1, labelY);
+    ctx.fillText(labelText, ix + 1, labelY);
+    ctx.fillText(labelText, ix, labelY - 1);
+    ctx.fillText(labelText, ix, labelY + 1);
+    ctx.fillStyle = isLarge ? '#ffe08a' : '#ff8ca0';
+    ctx.fillText(labelText, ix, labelY);
     ctx.restore();
   }
 
@@ -11746,18 +11939,24 @@ import {
         ctx.fillStyle = palColor;
         ctx.fillText(callsign, ix, iy - 58);
 
-        const statusLabel =
-          revProg > 0
-            ? `REVIVING ${Math.min(99, Math.max(1, Math.round(revProg * 100)))}%`
-            : pl === player
-            ? 'DOWNED'
-            : 'REVIVE ALLY';
-        const statusCol = revProg > 0 ? (fastDuo ? '#f4cc7a' : '#7df4a8') : '#ff4f6d';
-        ctx.fillStyle = '#06030a';
-        ctx.fillText(statusLabel, ix + 1, iy - 45);
-        ctx.fillText(statusLabel, ix + 2, iy - 44);
-        ctx.fillStyle = statusCol;
-        ctx.fillText(statusLabel, ix, iy - 46);
+        ctx.restore();
+      }
+
+      // Minimal pixel revive progress bar tucked below the downed body (away from name-tag area)
+      if (revProg > 0) {
+        const barW = 34;
+        const barH = 5;
+        const bx = ix - (barW >> 1);
+        const by = iy + 16;
+        const activelyReviving = (pl.reviveRescuers || 0) > 0;
+        const fillW = Math.max(2, Math.round((barW - 2) * revProg));
+        ctx.save();
+        ctx.fillStyle = '#050308';
+        ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+        ctx.fillStyle = '#1d1428';
+        ctx.fillRect(bx, by, barW, barH);
+        ctx.fillStyle = activelyReviving ? (fastDuo ? '#f4cc7a' : '#7df4a8') : '#a86b3a';
+        ctx.fillRect(bx + 1, by + 1, fillW, barH - 2);
         ctx.restore();
       }
       return;
@@ -11952,6 +12151,21 @@ import {
       idx = Math.floor((pl.animTime || 0) * 13) % 6;
     }
 
+    // Crisp ground separation ring so player stays legible over bosses & dense projectiles
+    if (pl === player && (state.currentWaveIsBoss || state.currentWaveIsWarden)) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(5, 3, 8, 0.85)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.ellipse(ix, iy + 6, 15, 7, 0, 0, TAU);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(242, 234, 223, 0.72)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(ix, iy + 6, 15, 7, 0, 0, TAU);
+      ctx.stroke();
+      ctx.restore();
+    }
     const spr = atlas.getPlayerSprite(slot, group, idx, pl.hurtFlash > 0);
     const alpha =
       pl.iframes > 0 && pl.dashTimer <= 0 && Math.floor(state.time * 22) % 2 === 0 ? 0.6 : 1;
@@ -12673,37 +12887,39 @@ import {
         input.shieldPressQueued = 0.18;
       }
     } else if (e.code === 'Escape' || e.code === 'KeyP') {
-      if (e.code === 'Escape' && !ui.leaderboardScreen.classList.contains('hidden')) {
-        closeLeaderboardModal();
-      } else if (e.code === 'Escape' && !lobbyHidden && !net.connected) {
-        closeLobbyModal();
-      } else if (ui.leaderboardScreen.classList.contains('hidden') && state.mode === 'playing') {
-        if (net.active) {
-          state.coopMenuOpen = !state.coopMenuOpen;
-          resetTouchInputs();
-          syncControlOverlays();
-          ui.btnRestartPause?.classList.toggle('hidden', !net.isHost);
-          if (ui.btnRestartPause) {
-            ui.btnRestartPause.title = 'Return to Lobby';
-            ui.btnRestartPause.setAttribute('aria-label', 'Return to Lobby');
-          }
-          ui.pauseScreen.classList.toggle('hidden', !state.coopMenuOpen);
-        } else {
-          state.mode = 'paused';
-          sfx.uiPause(true);
-          resetTouchInputs();
-          syncControlOverlays();
-          ui.btnRestartPause?.classList.remove('hidden');
-          if (ui.btnRestartPause) {
-            ui.btnRestartPause.title = 'Restart';
-            ui.btnRestartPause.setAttribute('aria-label', 'Restart');
-          }
-          ui.pauseScreen.classList.remove('hidden');
+      if (e.code === 'Escape') {
+        if (isModalVisible(ui.rotatePrompt)) {
+          ui.btnRotateDismiss?.click();
+        } else if (isModalVisible(ui.settingsScreen)) {
+          closeSettingsModal();
+        } else if (isModalVisible(ui.leaderboardScreen)) {
+          closeLeaderboardModal();
+        } else if (isModalVisible(ui.lobbyInvitePanel)) {
+          closeInvitePanel();
+        } else if (!lobbyHidden && !net.connected) {
+          closeLobbyModal();
+        } else if (isModalVisible(ui.pauseScreen) && isModalVisible(ui.pauseConfirmBox)) {
+          hidePauseConfirm();
+        } else if (isModalVisible(ui.pauseScreen)) {
+          closePauseMenu();
+        } else if (state.mode === 'playing') {
+          openPauseMenu();
         }
-      } else if (ui.leaderboardScreen.classList.contains('hidden') && state.mode === 'paused') {
-        state.mode = 'playing';
-        syncControlOverlays();
-        ui.pauseScreen.classList.add('hidden');
+      } else {
+        const subModalOpen =
+          isModalVisible(ui.settingsScreen) ||
+          isModalVisible(ui.leaderboardScreen) ||
+          !lobbyHidden ||
+          isModalVisible(ui.rotatePrompt);
+        if (!subModalOpen) {
+          if (isModalVisible(ui.pauseScreen) && isModalVisible(ui.pauseConfirmBox)) {
+            hidePauseConfirm();
+          } else if (isModalVisible(ui.pauseScreen)) {
+            closePauseMenu();
+          } else if (state.mode === 'playing') {
+            openPauseMenu();
+          }
+        }
       }
     } else if (e.code === 'KeyR') {
       if (state.mode === 'gameover' && ui.leaderboardScreen.classList.contains('hidden')) {
@@ -13171,6 +13387,7 @@ import {
       ui.iconTitleFsEnter.classList.toggle('hidden', active);
       ui.iconTitleFsExit.classList.toggle('hidden', !active);
     }
+    syncSettingsFullscreenRow();
     if (ui.btnTitleFs) {
       ui.btnTitleFs.classList.toggle('is-fullscreen', active);
       ui.btnTitleFs.setAttribute('aria-pressed', String(active));
@@ -13479,6 +13696,9 @@ import {
   });
   ui.btnCloseSettings?.addEventListener('click', closeSettingsModal);
   ui.btnSettingsDone?.addEventListener('click', closeSettingsModal);
+  ui.setFullscreenToggle?.addEventListener('click', () => {
+    toggleFullscreen();
+  });
   ui.setSfxVol?.addEventListener('input', (e) => {
     userSettings.sfxVol = normalizeVolume(Number(e.target.value), 0);
     sfx.uiSliderTick(userSettings.sfxVol / 100);
@@ -13664,15 +13884,7 @@ import {
   ui.submitRunForm.addEventListener('submit', submitRunToLeaderboard);
 
   ui.btnResume.addEventListener('click', () => {
-    if (net.active && state.coopMenuOpen) {
-      state.coopMenuOpen = false;
-      ui.pauseScreen.classList.add('hidden');
-      syncControlOverlays();
-    } else if (state.mode === 'paused') {
-      state.mode = 'playing';
-      syncControlOverlays();
-      ui.pauseScreen.classList.add('hidden');
-    }
+    closePauseMenu();
   });
   ui.btnRestartPause.addEventListener('click', () => {
     if (net.active) {
@@ -13740,28 +13952,8 @@ import {
   ui.btnMute.addEventListener('click', toggleMute);
   ui.btnPause.addEventListener('click', () => {
     if (state.mode === 'playing') {
-      if (net.active) {
-        state.coopMenuOpen = !state.coopMenuOpen;
-        resetTouchInputs();
-        syncControlOverlays();
-        ui.btnRestartPause?.classList.toggle('hidden', !net.isHost);
-        if (ui.btnRestartPause) {
-          ui.btnRestartPause.title = 'Return to Lobby';
-          ui.btnRestartPause.setAttribute('aria-label', 'Return to Lobby');
-        }
-        ui.pauseScreen.classList.toggle('hidden', !state.coopMenuOpen);
-      } else {
-        state.mode = 'paused';
-          sfx.uiPause(true);
-        resetTouchInputs();
-        syncControlOverlays();
-        ui.btnRestartPause?.classList.remove('hidden');
-        if (ui.btnRestartPause) {
-          ui.btnRestartPause.title = 'Restart';
-          ui.btnRestartPause.setAttribute('aria-label', 'Restart');
-        }
-        ui.pauseScreen.classList.remove('hidden');
-      }
+      if (net.active && state.coopMenuOpen) closePauseMenu();
+      else openPauseMenu();
     }
   });
 
