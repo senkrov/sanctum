@@ -5052,7 +5052,7 @@ body.reduce-motion *::after {
 
 #leaderboard-screen .lb-th-rank { text-align: center; }
 #leaderboard-screen .lb-th-name { text-align: left; }
-#leaderboard-screen .lb-th-wave { text-align: center; color: #f22038; }
+#leaderboard-screen .lb-th-wave { text-align: center; color: var(--muted); }
 #leaderboard-screen .lb-th-time { text-align: right; color: var(--muted); }
 #leaderboard-screen .lb-th-kills { text-align: right; color: var(--muted); }
 
@@ -5519,4 +5519,71 @@ input,
 }
 #gate-canvas {
   cursor: pointer;
+}
+
+/* ==========================================================================
+   POLISH PASS — COMMIT 1 (Menus, Settings Fullscreen, Pause Confirm, Hall of Blood)
+   ========================================================================== */
+
+/* #15: Settings Fullscreen toggle row */
+.settings-fs-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* #19: Pause confirm contrast & clear stale highlights on main pause nav */
+.pause-card.has-confirm .pause-actions-stack {
+  opacity: 0.42;
+  pointer-events: none;
+}
+.pause-card.has-confirm .pause-actions-stack .px-menu-item,
+.pause-card.has-confirm .pause-actions-stack .px-menu-item:hover,
+.pause-card.has-confirm .pause-actions-stack .px-menu-item:focus-visible,
+.pause-card.has-confirm .pause-actions-stack .px-menu-item.is-selected {
+  background: transparent !important;
+  border-bottom-color: transparent !important;
+}
+.pause-card.has-confirm .pause-actions-stack .px-menu-item::before,
+.pause-card.has-confirm .pause-actions-stack .px-menu-item::after {
+  opacity: 0 !important;
+}
+.pause-confirm-msg {
+  font-size: clamp(11px, calc(13px * var(--ui-scale)), 17px) !important;
+  color: #fff2c2 !important;
+  letter-spacing: 0.12em;
+  text-shadow: 2px 2px 0 var(--border-dark);
+}
+
+/* #24: Hall of Blood back arrow >= 44px tap target & content-hugging panel height */
+#leaderboard-screen .px-panel-back,
+#settings-screen .px-panel-back {
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
+}
+@media (max-height: 440px) and (min-width: 561px) {
+  #leaderboard-screen .px-panel.leaderboard-card {
+    height: auto !important;
+    max-height: calc(100dvh - 8px) !important;
+  }
+  #leaderboard-screen .px-panel-back {
+    top: 2px !important;
+    left: 2px !important;
+  }
+  #leaderboard-screen .lb-title-wrap {
+    padding-left: 48px !important;
+  }
+  #leaderboard-screen .lb-empty {
+    min-height: 96px !important;
+  }
+}
+@media (min-height: 681px) {
+  #leaderboard-screen .lb-empty {
+    min-height: calc(140px * var(--ui-scale)) !important;
+  }
+}
+#leaderboard-screen .lb-wave-zero {
+  color: var(--muted);
 }

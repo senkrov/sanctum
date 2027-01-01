@@ -2386,6 +2386,7 @@ import {
     statHero: document.getElementById('stat-hero'),
     statWave: document.getElementById('stat-wave'),
     statTime: document.getElementById('stat-time'),
+    statTimeLabel: document.getElementById('stat-time-label'),
     statKills: document.getElementById('stat-kills'),
     statPb: document.getElementById('stat-pb'),
     submitRunBox: document.getElementById('submit-run-box'),
@@ -2454,6 +2455,8 @@ import {
     setMusicVol: document.getElementById('set-music-vol'),
     setMusicVal: document.getElementById('set-music-val'),
     setReduceMotion: document.getElementById('set-reduce-motion'),
+    setFullscreenRow: document.getElementById('set-fullscreen-row'),
+    setFullscreenToggle: document.getElementById('set-fullscreen-toggle'),
     rotatePrompt: document.getElementById('rotate-prompt'),
     btnRotateFs: document.getElementById('btn-rotate-fs'),
     btnRotateDismiss: document.getElementById('btn-rotate-dismiss'),
@@ -2550,6 +2553,36 @@ import {
       ui.setReduceMotion.setAttribute('aria-pressed', String(userSettings.reduceMotion));
       ui.setReduceMotion.classList.toggle('is-on', userSettings.reduceMotion);
     }
+    syncSettingsFullscreenRow();
+  }
+
+  function isFullscreenSupported() {
+    const docEl = document.documentElement;
+    return Boolean(
+      document.fullscreenEnabled ||
+      document.webkitFullscreenEnabled ||
+      document.mozFullScreenEnabled ||
+      document.msFullscreenEnabled ||
+      (docEl && (
+        typeof docEl.requestFullscreen === 'function' ||
+        typeof docEl.webkitRequestFullscreen === 'function' ||
+        typeof docEl.mozRequestFullScreen === 'function' ||
+        typeof docEl.msRequestFullscreen === 'function'
+      ))
+    );
+  }
+
+  function syncSettingsFullscreenRow() {
+    const supported = isFullscreenSupported();
+    if (ui.setFullscreenRow) {
+      ui.setFullscreenRow.classList.toggle('hidden', !supported);
+    }
+    if (ui.setFullscreenToggle) {
+      const active = typeof isFullscreenActive === 'function' ? isFullscreenActive() : false;
+      ui.setFullscreenToggle.textContent = active ? 'ON' : 'OFF';
+      ui.setFullscreenToggle.setAttribute('aria-pressed', String(active));
+      ui.setFullscreenToggle.classList.toggle('is-on', active);
+    }
   }
 
   function applyUserSettings() {
@@ -2584,18 +2617,34 @@ import {
     sfx.setHealthMuffle(hpFraction);
   }
 
+  function isModalVisible(el) {
+    return Boolean(el && !el.classList.contains('hidden'));
+  }
+
   function openSettingsModal(returnScreen) {
     settingsReturnScreen = returnScreen || null;
+    if (settingsReturnScreen === ui.pauseScreen && !net.active && state.mode === 'playing') {
+      state.mode = 'paused';
+    }
     if (settingsReturnScreen) settingsReturnScreen.classList.add('hidden');
     syncSettingsDom();
     ui.settingsScreen?.classList.remove('hidden');
+    if (ui.settingsScreen) setModalSelection(ui.settingsScreen, ui.btnSettingsDone);
   }
 
   function closeSettingsModal() {
     ui.settingsScreen?.classList.add('hidden');
     if (settingsReturnScreen) {
-      settingsReturnScreen.classList.remove('hidden');
+      const target = settingsReturnScreen;
       settingsReturnScreen = null;
+      if (target === ui.pauseScreen) {
+        if (net.active) state.coopMenuOpen = true;
+        else if (state.mode === 'playing') state.mode = 'paused';
+      }
+      target.classList.remove('hidden');
+      if (target === ui.pauseScreen) {
+        setModalSelection(ui.pauseScreen, ui.btnResume);
+      }
     }
   }
 
@@ -6298,6 +6347,7 @@ import {
   function hidePauseConfirm() {
     pendingPauseConfirm = null;
     ui.pauseConfirmBox?.classList.add('hidden');
+    ui.pauseScreen?.querySelector('.pause-card')?.classList.remove('has-confirm');
     if (ui.pauseScreen && !ui.pauseScreen.classList.contains('hidden')) {
       setModalSelection(ui.pauseScreen, ui.btnResume);
     }
@@ -6306,8 +6356,53 @@ import {
   function requestPauseConfirm(action, msg) {
     pendingPauseConfirm = action;
     if (ui.pauseConfirmMsg) ui.pauseConfirmMsg.textContent = msg;
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
     ui.pauseConfirmBox?.classList.remove('hidden');
+    ui.pauseScreen?.querySelector('.pause-card')?.classList.add('has-confirm');
     if (ui.pauseScreen) setModalSelection(ui.pauseScreen, ui.btnPauseConfirmYes);
+  }
+
+  function openPauseMenu() {
+    hidePauseConfirm();
+    if (net.active) {
+      state.coopMenuOpen = true;
+      resetTouchInputs();
+      syncControlOverlays();
+      ui.btnRestartPause?.classList.toggle('hidden', !net.isHost);
+      if (ui.btnRestartPause) {
+        ui.btnRestartPause.title = 'Return to Lobby';
+        ui.btnRestartPause.setAttribute('aria-label', 'Return to Lobby');
+      }
+      ui.pauseScreen.classList.remove('hidden');
+      setModalSelection(ui.pauseScreen, ui.btnResume);
+    } else if (state.mode === 'playing') {
+      state.mode = 'paused';
+      sfx.uiPause(true);
+      resetTouchInputs();
+      syncControlOverlays();
+      ui.btnRestartPause?.classList.remove('hidden');
+      if (ui.btnRestartPause) {
+        ui.btnRestartPause.title = 'Restart';
+        ui.btnRestartPause.setAttribute('aria-label', 'Restart');
+      }
+      ui.pauseScreen.classList.remove('hidden');
+      setModalSelection(ui.pauseScreen, ui.btnResume);
+    }
+  }
+
+  function closePauseMenu() {
+    hidePauseConfirm();
+    if (net.active) {
+      state.coopMenuOpen = false;
+      ui.pauseScreen.classList.add('hidden');
+      syncControlOverlays();
+    } else if (state.mode === 'paused') {
+      state.mode = 'playing';
+      ui.pauseScreen.classList.add('hidden');
+      syncControlOverlays();
+    }
   }
 
   function returnToTitleScreen() {
@@ -9474,18 +9569,27 @@ import {
       ui.btnRetry.textContent = net.active ? 'RETURN TO LOBBY' : 'PLAY AGAIN';
     }
 
-    if (ui.heroResultLabel) ui.heroResultLabel.textContent = 'WAVES CLEARED';
-    if (ui.statHero) ui.statHero.textContent = String(state.wavesCleared);
+    if (state.wavesCleared > 0) {
+      if (ui.heroResultLabel) ui.heroResultLabel.textContent = 'WAVES CLEARED';
+      if (ui.statHero) ui.statHero.textContent = String(state.wavesCleared);
+    } else {
+      if (ui.heroResultLabel) ui.heroResultLabel.textContent = 'WAVE REACHED';
+      if (ui.statHero) ui.statHero.textContent = String(waveNum);
+    }
 
     if (ui.statWave) ui.statWave.textContent = String(state.wavesCleared);
     if (ui.statTime) {
-      ui.statTime.textContent =
-        state.wavesCleared > 0 && state.lastWaveClearTimeMs > 0
-          ? formatRunTime(state.lastWaveClearTimeMs)
-          : '--:--.-';
+      if (state.wavesCleared > 0 && state.lastWaveClearTimeMs > 0) {
+        ui.statTime.textContent = formatRunTime(state.lastWaveClearTimeMs);
+        if (ui.statTimeLabel) ui.statTimeLabel.textContent = 'CLEAR TIME';
+      } else {
+        const survivedMs = Math.max(100, Math.round(state.runElapsedMs || 0));
+        ui.statTime.textContent = formatRunTime(survivedMs);
+        if (ui.statTimeLabel) ui.statTimeLabel.textContent = 'TIME';
+      }
     }
     if (ui.statKills) ui.statKills.textContent = String(state.kills);
-    if (ui.statPb) ui.statPb.textContent = `W${state.pbWavesCleared}`;
+    if (ui.statPb) ui.statPb.textContent = state.pbWavesCleared > 0 ? `W${state.pbWavesCleared}` : '--';
 
     syncTitlePb();
 
@@ -9940,7 +10044,8 @@ import {
         const wavesCleared = Math.max(0, Number(row.wavesCleared ?? 0));
         const clearTimeMs = Math.max(0, Number(row.clearTimeMs ?? 0));
         const kills = Math.max(0, Number(row.kills ?? 0));
-        const timeStr = wavesCleared > 0 && clearTimeMs > 0 ? formatRunTime(clearTimeMs) : '--:--.-';
+        const timeStr = wavesCleared > 0 && clearTimeMs > 0 ? formatRunTime(clearTimeMs) : '—';
+        const waveCellClass = wavesCleared > 0 ? `lb-wave-num ${rankClass}` : 'lb-wave-num lb-wave-zero';
 
         return `<div class="lb-row ${rowRankClass} ${highlight}" role="listitem">
           <span class="lb-rank ${rankClass}">${rank}</span>
@@ -9949,7 +10054,7 @@ import {
             ${partyBadge}
           </div>
           <div class="lb-wave-cell">
-            <span class="lb-wave-num ${rankClass}">${wavesCleared}</span>
+            <span class="${waveCellClass}">${wavesCleared}</span>
           </div>
           <span class="lb-time-cell">${timeStr}</span>
           <span class="lb-kills-cell">${kills}</span>
@@ -9992,7 +10097,16 @@ import {
   function closeLeaderboardModal() {
     ui.leaderboardScreen.classList.add('hidden');
     if (previousModalBeforeLb) {
-      previousModalBeforeLb.classList.remove('hidden');
+      const target = previousModalBeforeLb;
+      previousModalBeforeLb = null;
+      if (target === ui.pauseScreen) {
+        if (net.active) state.coopMenuOpen = true;
+        else if (state.mode === 'playing') state.mode = 'paused';
+      }
+      target.classList.remove('hidden');
+      if (target === ui.pauseScreen) {
+        setModalSelection(ui.pauseScreen, ui.btnResume);
+      }
     }
   }
 
@@ -12461,37 +12575,39 @@ import {
         input.shieldPressQueued = 0.18;
       }
     } else if (e.code === 'Escape' || e.code === 'KeyP') {
-      if (e.code === 'Escape' && !ui.leaderboardScreen.classList.contains('hidden')) {
-        closeLeaderboardModal();
-      } else if (e.code === 'Escape' && !lobbyHidden && !net.connected) {
-        closeLobbyModal();
-      } else if (ui.leaderboardScreen.classList.contains('hidden') && state.mode === 'playing') {
-        if (net.active) {
-          state.coopMenuOpen = !state.coopMenuOpen;
-          resetTouchInputs();
-          syncControlOverlays();
-          ui.btnRestartPause?.classList.toggle('hidden', !net.isHost);
-          if (ui.btnRestartPause) {
-            ui.btnRestartPause.title = 'Return to Lobby';
-            ui.btnRestartPause.setAttribute('aria-label', 'Return to Lobby');
-          }
-          ui.pauseScreen.classList.toggle('hidden', !state.coopMenuOpen);
-        } else {
-          state.mode = 'paused';
-          sfx.uiPause(true);
-          resetTouchInputs();
-          syncControlOverlays();
-          ui.btnRestartPause?.classList.remove('hidden');
-          if (ui.btnRestartPause) {
-            ui.btnRestartPause.title = 'Restart';
-            ui.btnRestartPause.setAttribute('aria-label', 'Restart');
-          }
-          ui.pauseScreen.classList.remove('hidden');
+      if (e.code === 'Escape') {
+        if (isModalVisible(ui.rotatePrompt)) {
+          ui.btnRotateDismiss?.click();
+        } else if (isModalVisible(ui.settingsScreen)) {
+          closeSettingsModal();
+        } else if (isModalVisible(ui.leaderboardScreen)) {
+          closeLeaderboardModal();
+        } else if (isModalVisible(ui.lobbyInvitePanel)) {
+          closeInvitePanel();
+        } else if (!lobbyHidden && !net.connected) {
+          closeLobbyModal();
+        } else if (isModalVisible(ui.pauseScreen) && isModalVisible(ui.pauseConfirmBox)) {
+          hidePauseConfirm();
+        } else if (isModalVisible(ui.pauseScreen)) {
+          closePauseMenu();
+        } else if (state.mode === 'playing') {
+          openPauseMenu();
         }
-      } else if (ui.leaderboardScreen.classList.contains('hidden') && state.mode === 'paused') {
-        state.mode = 'playing';
-        syncControlOverlays();
-        ui.pauseScreen.classList.add('hidden');
+      } else {
+        const subModalOpen =
+          isModalVisible(ui.settingsScreen) ||
+          isModalVisible(ui.leaderboardScreen) ||
+          !lobbyHidden ||
+          isModalVisible(ui.rotatePrompt);
+        if (!subModalOpen) {
+          if (isModalVisible(ui.pauseScreen) && isModalVisible(ui.pauseConfirmBox)) {
+            hidePauseConfirm();
+          } else if (isModalVisible(ui.pauseScreen)) {
+            closePauseMenu();
+          } else if (state.mode === 'playing') {
+            openPauseMenu();
+          }
+        }
       }
     } else if (e.code === 'KeyR') {
       if (state.mode === 'gameover' && ui.leaderboardScreen.classList.contains('hidden')) {
@@ -12959,6 +13075,7 @@ import {
       ui.iconTitleFsEnter.classList.toggle('hidden', active);
       ui.iconTitleFsExit.classList.toggle('hidden', !active);
     }
+    syncSettingsFullscreenRow();
     if (ui.btnTitleFs) {
       ui.btnTitleFs.classList.toggle('is-fullscreen', active);
       ui.btnTitleFs.setAttribute('aria-pressed', String(active));
@@ -13267,6 +13384,9 @@ import {
   });
   ui.btnCloseSettings?.addEventListener('click', closeSettingsModal);
   ui.btnSettingsDone?.addEventListener('click', closeSettingsModal);
+  ui.setFullscreenToggle?.addEventListener('click', () => {
+    toggleFullscreen();
+  });
   ui.setSfxVol?.addEventListener('input', (e) => {
     userSettings.sfxVol = normalizeVolume(Number(e.target.value), 0);
     sfx.uiSliderTick(userSettings.sfxVol / 100);
@@ -13452,15 +13572,7 @@ import {
   ui.submitRunForm.addEventListener('submit', submitRunToLeaderboard);
 
   ui.btnResume.addEventListener('click', () => {
-    if (net.active && state.coopMenuOpen) {
-      state.coopMenuOpen = false;
-      ui.pauseScreen.classList.add('hidden');
-      syncControlOverlays();
-    } else if (state.mode === 'paused') {
-      state.mode = 'playing';
-      syncControlOverlays();
-      ui.pauseScreen.classList.add('hidden');
-    }
+    closePauseMenu();
   });
   ui.btnRestartPause.addEventListener('click', () => {
     if (net.active) {
@@ -13528,28 +13640,8 @@ import {
   ui.btnMute.addEventListener('click', toggleMute);
   ui.btnPause.addEventListener('click', () => {
     if (state.mode === 'playing') {
-      if (net.active) {
-        state.coopMenuOpen = !state.coopMenuOpen;
-        resetTouchInputs();
-        syncControlOverlays();
-        ui.btnRestartPause?.classList.toggle('hidden', !net.isHost);
-        if (ui.btnRestartPause) {
-          ui.btnRestartPause.title = 'Return to Lobby';
-          ui.btnRestartPause.setAttribute('aria-label', 'Return to Lobby');
-        }
-        ui.pauseScreen.classList.toggle('hidden', !state.coopMenuOpen);
-      } else {
-        state.mode = 'paused';
-          sfx.uiPause(true);
-        resetTouchInputs();
-        syncControlOverlays();
-        ui.btnRestartPause?.classList.remove('hidden');
-        if (ui.btnRestartPause) {
-          ui.btnRestartPause.title = 'Restart';
-          ui.btnRestartPause.setAttribute('aria-label', 'Restart');
-        }
-        ui.pauseScreen.classList.remove('hidden');
-      }
+      if (net.active && state.coopMenuOpen) closePauseMenu();
+      else openPauseMenu();
     }
   });
 

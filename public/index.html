@@ -574,7 +574,7 @@
           <button id="btn-restart-pause" class="px-menu-item" type="button">RESTART</button>
           <button id="btn-pause-settings" class="px-menu-item" type="button">SETTINGS</button>
           <button id="btn-pause-leaderboard" class="px-menu-item px-menu-blood" type="button">HALL OF BLOOD</button>
-          <button id="btn-pause-title" class="px-menu-item" type="button">HOME SCREEN</button>
+          <button id="btn-pause-title" class="px-menu-item" type="button">TITLE SCREEN</button>
         </nav>
 
         <div id="pause-confirm-box" class="pause-confirm-box hidden" role="alertdialog" aria-live="polite">
@@ -607,7 +607,7 @@
           </div>
           <div class="summary-item">
             <span id="stat-time" class="summary-val">--:--.-</span>
-            <span class="summary-label">CLEAR TIME</span>
+            <span id="stat-time-label" class="summary-label">CLEAR TIME</span>
           </div>
           <div class="summary-item">
             <span id="stat-kills" class="summary-val">0</span>
@@ -729,9 +729,12 @@
             <span class="settings-label">REDUCE MOTION</span>
             <button id="set-reduce-motion" class="px-btn px-btn-secondary settings-toggle-btn" type="button" aria-pressed="false">OFF</button>
           </div>
-          <div class="settings-row desktop-keyboard-hint">
+          <div id="set-fullscreen-row" class="settings-row">
             <span class="settings-label">FULLSCREEN</span>
-            <span class="fullscreen-key-hint"><kbd>F</kbd></span>
+            <span class="settings-fs-controls">
+              <span class="fullscreen-key-hint desktop-keyboard-hint"><kbd>F</kbd></span>
+              <button id="set-fullscreen-toggle" class="px-btn px-btn-secondary settings-toggle-btn" type="button" aria-pressed="false">OFF</button>
+            </span>
           </div>
         </div>
 
