@@ -420,21 +420,43 @@
       </header>
 
       <div class="title-dock">
-        <button id="btn-start" class="title-gate-cta" type="button" disabled>
-          <span class="cta-chevron cta-chevron-l" aria-hidden="true">&raquo;</span>
+        <button id="btn-start" class="title-tap-prompt" type="button" disabled aria-label="Start run">
           <span id="btn-start-label" class="title-play-label">LOADING...</span>
-          <span class="cta-chevron cta-chevron-r" aria-hidden="true">&laquo;</span>
-          <span id="title-space-key" class="title-play-keycap hidden" aria-hidden="true">
-            <span class="title-play-keycap-face">SPACE</span>
-          </span>
         </button>
 
-        <nav class="title-links" aria-label="Secondary menu">
-          <button id="btn-open-lobby" class="title-link-btn" type="button">CO-OP</button>
-          <span class="title-link-sep" aria-hidden="true"></span>
-          <button id="btn-open-leaderboard" class="title-link-btn title-link-blood" type="button">HALL OF BLOOD</button>
-          <span class="title-link-sep" aria-hidden="true"></span>
-          <button id="btn-open-settings-link" class="title-link-btn" type="button">SETTINGS</button>
+        <nav class="title-links" aria-label="Menu options">
+          <button id="btn-open-lobby" class="title-link-btn" type="button">
+            <svg class="title-link-ico" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+              <rect x="3" y="3" width="4" height="4" />
+              <rect x="2" y="8" width="6" height="5" />
+              <rect x="10" y="4" width="3" height="3" />
+              <rect x="9" y="8" width="5" height="5" />
+            </svg>
+            <span>CO-OP</span>
+          </button>
+          <button id="btn-open-leaderboard" class="title-link-btn title-link-blood" type="button">
+            <svg class="title-link-ico" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+              <rect x="2" y="3" width="12" height="2" />
+              <rect x="3" y="5" width="10" height="3" />
+              <rect x="5" y="8" width="6" height="2" />
+              <rect x="7" y="10" width="2" height="3" />
+              <rect x="4" y="13" width="8" height="2" />
+            </svg>
+            <span>HALL OF BLOOD</span>
+          </button>
+          <button id="btn-open-settings-link" class="title-link-btn" type="button">
+            <svg class="title-link-ico" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true">
+              <rect x="7" y="1" width="2" height="3" />
+              <rect x="7" y="12" width="2" height="3" />
+              <rect x="1" y="7" width="3" height="2" />
+              <rect x="12" y="7" width="3" height="2" />
+              <rect x="5" y="4" width="6" height="2" />
+              <rect x="5" y="10" width="6" height="2" />
+              <rect x="4" y="5" width="2" height="6" />
+              <rect x="10" y="5" width="2" height="6" />
+            </svg>
+            <span>SETTINGS</span>
+          </button>
         </nav>
       </div>
     </section>

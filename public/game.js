@@ -2932,6 +2932,7 @@ import {
     coopWipeSent: false,
     coopMenuOpen: false,
     _lastBannerWaveIdx: -1,
+    youTagTimer: 0,
     debugRun: false,
     stickyDebugUrl: false,
     sandboxEmptyHold: false,
@@ -3218,12 +3219,15 @@ import {
 
       const top = document.createElement('div');
       top.className = 'lobby-avatar-top';
+      const youTag = document.createElement('span');
+      youTag.className = 'lobby-you-tag hidden';
+      youTag.textContent = 'YOU';
       const roleTag = document.createElement('span');
       roleTag.className = 'lobby-role-tag hidden';
       roleTag.textContent = 'HOST';
       const pingTag = document.createElement('span');
       pingTag.className = 'lobby-slot-ping hidden';
-      top.append(roleTag, pingTag);
+      top.append(youTag, roleTag, pingTag);
 
       const avatarCanvas = document.createElement('canvas');
       avatarCanvas.className = 'lobby-avatar-canvas';
@@ -3313,6 +3317,7 @@ import {
         panel,
         canvas: avatarCanvas,
         ctx: avatarCanvas.getContext('2d'),
+        youTag,
         roleTag,
         pingTag,
         nameLabel,
@@ -3472,6 +3477,7 @@ import {
         rec.root.classList.remove('empty');
         rec.root.classList.toggle('is-self', isSelf);
         rec.root.classList.toggle('is-ready', isReady);
+        rec.youTag?.classList.toggle('hidden', !isSelf);
         rec.roleTag.classList.toggle('hidden', !isHostMember);
         if (typeof rawPing === 'number' && rawPing > 0) {
           rec.pingTag.textContent = `${Math.round(rawPing)}MS`;
@@ -3499,6 +3505,7 @@ import {
         lobbySlotState[slot] = null;
         rec.root.classList.remove('occupied', 'is-self', 'is-ready');
         rec.root.classList.add('empty');
+        rec.youTag?.classList.add('hidden');
         rec.roleTag.classList.add('hidden');
         rec.pingTag.classList.add('hidden');
         rec.nameInput.classList.add('hidden');
@@ -4059,6 +4066,7 @@ import {
               player.dashTimer = 0;
             } else if (!ps.downed && player.downed) {
               player.downed = false;
+      if (net.active || state.players.length > 1) state.youTagTimer = 2.2;
             }
           }
           if (typeof ps.reviveProgress === 'number') {
@@ -4934,6 +4942,7 @@ import {
     state.coopWipeSent = false;
     state.coopMenuOpen = false;
     state._lastBannerWaveIdx = -1;
+    state.youTagTimer = 2.2;
 
     const nextPlayers = [];
     for (const member of roster) {
@@ -5324,6 +5333,9 @@ import {
 
   function setInputMode(newMode) {
     if (input.mode === newMode) return;
+    if (atlas.loaded && ui.btnStartLabel) {
+      ui.btnStartLabel.textContent = newMode === 'touch' ? 'TAP TO ENTER' : 'CLICK OR PRESS SPACE';
+    }
     const wasTouch = input.mode === 'touch';
     input.mode = newMode;
     if (wasTouch && newMode !== 'touch') {
@@ -6182,7 +6194,18 @@ import {
       ui.hud.classList.add('hidden');
       ui.gateCanvas?.classList.remove('hidden');
       syncControlOverlays();
-      titleGate.startTransition();
+      titleGate.startTransition({
+        getTarget: () => {
+          const vp = getFairViewportScreenRect();
+          const sc = worldToScreen(player.x, player.y + 8);
+          return {
+            footX: sc.x,
+            footY: sc.y,
+            drawSize: Math.round(64 * vp.viewScale),
+            slot: player.slot ?? 0
+          };
+        }
+      });
       sfx.gateOpen();
       music.unlock();
       syncMusicState();
@@ -6222,6 +6245,7 @@ import {
   function completePlayTransition() {
     if (state.mode !== 'entering') return;
     state.mode = 'playing';
+    player.animTime = 0;
     titleGate?.resetToTitle();
     ui.gateCanvas?.classList.add('hidden');
     ui.hud.classList.remove('hidden');
@@ -6469,6 +6493,7 @@ import {
   }
 
   function beginWave(index) {
+    if (net.active || state.players.length > 1) state.youTagTimer = 2.2;
     const safeIdx = Math.max(0, Math.floor(Number(index) || 0));
     state.waveIndex = safeIdx;
     const waveNumber = safeIdx + 1;
@@ -8293,6 +8318,7 @@ import {
   // --------------------------------------------------------------------------
   function updateSimulation(dt) {
     state.time += dt;
+    if (state.youTagTimer > 0) state.youTagTimer = Math.max(0, state.youTagTimer - dt);
     state.viewScale = computeViewScale();
 
     if (state.mode !== 'playing') {
@@ -9636,6 +9662,9 @@ import {
 
         const name = document.createElement('span');
         name.className = 'coop-hud-name';
+        const youTag = document.createElement('span');
+        youTag.className = 'coop-hud-you-tag hidden';
+        youTag.textContent = 'YOU';
 
         const hpWrap = document.createElement('div');
         hpWrap.className = 'coop-hud-hp-wrap';
@@ -9649,16 +9678,20 @@ import {
         const ping = document.createElement('span');
         ping.className = 'coop-hud-ping';
 
-        root.append(dot, name, hpWrap, badge, ping);
+        root.append(dot, name, youTag, hpWrap, badge, ping);
         ui.coopPartyHud.appendChild(root);
-        rec = { root, dot, name, hpWrap, hpFill, badge, ping };
+        rec = { root, dot, name, youTag, hpWrap, hpFill, badge, ping };
         coopHudRowsBySlot.set(slot, rec);
       } else if (rec.root.parentElement !== ui.coopPartyHud) {
         ui.coopPartyHud.appendChild(rec.root);
       }
 
       const isDowned = Boolean(pl.downed || pl.hp <= 0);
+      const isSelfRow = pl === player;
       setClassFlag(rec.root, 'is-downed', isDowned);
+      setClassFlag(rec.root, 'is-self', isSelfRow);
+      rec.root.style.setProperty('--slot-accent', palColor);
+      setClassFlag(rec.youTag, 'hidden', !isSelfRow);
       setStyleVal(rec.dot, 'background', palColor);
 
       const callsign = pl.callsign || pl.name || `P${slot + 1}`;
@@ -10508,6 +10541,58 @@ import {
         }
       }
     }
+  }
+
+  function drawOffscreenTeammateArrows() {
+    if (state.mode !== 'playing') return;
+    if (!(net.active || state.players.length > 1)) return;
+    const vp = getFairViewportScreenRect();
+    const dpr = state.dpr || 1;
+    const pad = Math.round(24 * dpr);
+    const minX = vp.left + pad;
+    const maxX = vp.right - pad;
+    const minY = vp.top + pad;
+    const maxY = vp.bottom - pad;
+    const cx = vp.centerX;
+    const cy = vp.centerY;
+    ctx.save();
+    for (let i = 0; i < state.players.length; i++) {
+      const pl = state.players[i];
+      if (!pl || pl === player || pl.connected === false) continue;
+      const sc = worldToScreen(pl.x, pl.y);
+      if (sc.x >= minX && sc.x <= maxX && sc.y >= minY && sc.y <= maxY) continue;
+      const slot = ((Math.trunc(Number(pl.slot) || 0) % 4) + 4) % 4;
+      const palColor = pl.paletteColor || getPaletteForSlot(slot).color;
+      const dx = sc.x - cx;
+      const dy = sc.y - cy;
+      const ang = Math.atan2(dy, dx);
+      const tX = dx !== 0 ? ((dx > 0 ? maxX : minX) - cx) / dx : Infinity;
+      const tY = dy !== 0 ? ((dy > 0 ? maxY : minY) - cy) / dy : Infinity;
+      const tEdge = Math.min(Math.abs(tX), Math.abs(tY));
+      const ex = Math.round(clamp(cx + dx * tEdge, minX, maxX));
+      const ey = Math.round(clamp(cy + dy * tEdge, minY, maxY));
+      ctx.save();
+      ctx.translate(ex, ey);
+      ctx.rotate(ang);
+      const u = Math.max(2, Math.round(2 * dpr));
+      ctx.fillStyle = '#09070b';
+      ctx.fillRect(-u * 4, -u * 3, u * 6, u * 6);
+      ctx.fillRect(u * 2, -u * 2, u * 3, u * 4);
+      ctx.fillStyle = palColor;
+      ctx.fillRect(-u * 3, -u * 2, u * 5, u * 4);
+      ctx.fillRect(u * 2, -u, u * 2, u * 2);
+      ctx.restore();
+      const tag = pl.callsign && pl.callsign !== 'WANDERER' ? pl.callsign.slice(0, 6) : ('P' + (slot + 1));
+      ctx.font = Math.round(9 * dpr) + 'px "SanctumPixel", monospace';
+      ctx.textAlign = 'center';
+      const lx = clamp(ex, minX + 18 * dpr, maxX - 18 * dpr);
+      const ly = ey + (dy > 0 ? -10 * dpr : 16 * dpr);
+      ctx.fillStyle = '#09070b';
+      ctx.fillText(tag, lx + dpr, ly + dpr);
+      ctx.fillStyle = palColor;
+      ctx.fillText(tag, lx, ly);
+    }
+    ctx.restore();
   }
 
   function renderArena() {
@@ -11461,6 +11546,7 @@ import {
 
   function drawPlayer(pl = player) {
     if (!atlas.loaded || !pl) return;
+    if (state.mode === 'entering' && pl === player) return;
 
     const ix = Math.round(pl.x);
     const iy = Math.round(pl.y);
@@ -11772,19 +11858,10 @@ import {
       }
     }
 
-    // Overhead Pixel Nameplate + Teammate Compact 26x4px Health Bar
+    // Teammate Compact 26x4px Health Bar (labels & local YOU chevron handled cleanly below)
     if (showCoopIdentity) {
       const isTeammate = pl !== player;
-      const nameY = isTeammate ? iy - 52 : iy - 50;
       ctx.save();
-      ctx.font = '10px "SanctumPixel", monospace';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#06030a';
-      ctx.fillText(callsign, ix + 1, nameY + 1);
-      ctx.fillText(callsign, ix + 2, nameY + 2);
-      ctx.fillStyle = palColor;
-      ctx.fillText(callsign, ix, nameY);
-
       if (isTeammate) {
         const bw = 26;
         const bh = 4;
@@ -11829,6 +11906,58 @@ import {
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(ix - Math.round(br * 0.55), by - Math.round(br * 0.55), 4, 2);
         ctx.fillRect(ix - Math.round(br * 0.55), by - Math.round(br * 0.55), 2, 4);
+      }
+      ctx.restore();
+    }
+
+    // Co-op Player Identity Markers (hidden in solo play so zero solo clutter!)
+    if (showCoopIdentity && !pl.downed && pl.hp > 0) {
+      ctx.save();
+      if (pl === player) {
+        ctx.strokeStyle = palColor;
+        ctx.globalAlpha = 0.72;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(ix, iy + 8, 19, 8.5, 0, 0, TAU);
+        ctx.stroke();
+
+        const bob = Math.round(Math.sin(state.time * 4.5) * 1.5);
+        const cy = iy - 52 + bob;
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = '#09070b';
+        ctx.fillRect(ix - 6, cy - 1, 12, 3);
+        ctx.fillRect(ix - 4, cy + 2, 8, 2);
+        ctx.fillRect(ix - 2, cy + 4, 4, 2);
+        ctx.fillStyle = palColor;
+        ctx.fillRect(ix - 5, cy, 10, 2);
+        ctx.fillRect(ix - 3, cy + 2, 6, 2);
+        ctx.fillRect(ix - 1, cy + 4, 2, 1);
+
+        if ((state.youTagTimer || 0) > 0) {
+          const fadeA = clamp(state.youTagTimer / 0.45, 0, 1);
+          ctx.globalAlpha = fadeA;
+          ctx.font = '9px "SanctumPixel", monospace';
+          ctx.textAlign = 'center';
+          const ty = cy - 5;
+          ctx.fillStyle = '#09070b';
+          ctx.fillText('YOU', ix - 1, ty);
+          ctx.fillText('YOU', ix + 1, ty);
+          ctx.fillText('YOU', ix, ty - 1);
+          ctx.fillText('YOU', ix, ty + 1);
+          ctx.fillStyle = palColor;
+          ctx.fillText('YOU', ix, ty);
+        }
+      } else {
+        const mateLabel = callsign && callsign !== 'WANDERER' ? callsign : ('P' + (slot + 1));
+        ctx.globalAlpha = 0.72;
+        ctx.font = '8px "SanctumPixel", monospace';
+        ctx.textAlign = 'center';
+        const ty = iy - 53;
+        ctx.fillStyle = '#09070b';
+        ctx.fillText(mateLabel, ix + 1, ty + 1);
+        ctx.fillText(mateLabel, ix - 1, ty);
+        ctx.fillStyle = palColor;
+        ctx.fillText(mateLabel, ix, ty);
       }
       ctx.restore();
     }
@@ -13564,6 +13693,7 @@ import {
     music,
     net,
     postFx,
+    titleGate,
     triggerChromaJolt,
     ARENA,
     FAIR_VIEW,
@@ -13666,10 +13796,11 @@ import {
     .load('assets/sprites.png?v=3')
     .then(() => {
       ui.btnStart.disabled = false;
+      const promptText = isTouchEnvironment() ? 'TAP TO ENTER' : 'CLICK OR PRESS SPACE';
       if (ui.btnStartLabel) {
-        ui.btnStartLabel.textContent = 'ENTER THE SANCTUM';
+        ui.btnStartLabel.textContent = promptText;
       } else {
-        ui.btnStart.textContent = 'ENTER THE SANCTUM';
+        ui.btnStart.textContent = promptText;
       }
       ui.titleSpaceKey?.classList.remove('hidden');
       if (applyDebugSandboxFromUrl(window.location.search, window.location.hash)) {
@@ -13715,6 +13846,7 @@ import {
 
     updateSimulation(dt);
     renderArena();
+    drawOffscreenTeammateArrows();
     if (titleGate) {
       syncMusicState();
       if (state.mode === 'title' || state.mode === 'entering') {
