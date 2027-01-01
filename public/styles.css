@@ -435,95 +435,179 @@ body.webgl-postfx #vignette-overlay {
   box-shadow: 0 2px 0 var(--border-dark);
 }
 
-/* Compact In-Game Co-op Party HUD */
-@keyframes coopDownedPulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.45; }
-}
-
-.coop-party-hud {
+/* ==========================================================================
+   COMPACT CO-OP PARTY HUD — matches the width and minimal bars of the main HUD
+   ========================================================================== */
+#coop-party-hud.coop-party-hud {
+  --party-font: 16px;
+  --party-dot: 8px;
+  --party-gap: 8px;
+  --party-name: 78px;
+  --party-bar: 6px;
+  --party-icon: 12px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-top: 3px;
-  width: fit-content;
+  align-items: stretch;
+  gap: 6px;
+  margin-top: 8px;
+  margin-bottom: 0;
+  width: 288px;
+  max-width: 100%;
+  align-self: flex-start;
+  box-sizing: border-box;
 }
-
-.coop-hud-row {
+#coop-party-hud.hidden {
+  display: none !important;
+}
+#coop-party-hud .coop-hud-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 7px;
-  background: rgba(11, 7, 16, 0.82);
-  border: 2px solid var(--border-steel);
-  box-shadow: 0 2px 0 var(--border-dark);
-  font-size: 9px;
-  letter-spacing: 0.5px;
+  gap: var(--party-gap);
+  width: 100%;
+  min-width: 0;
+  height: calc(var(--party-font) + 2px);
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  font-family: var(--font-px);
+  font-size: var(--party-font);
+  line-height: 1;
+  letter-spacing: 0;
   white-space: nowrap;
 }
-
-.coop-hud-row.is-downed {
-  border-color: var(--crimson-hi);
-  background: rgba(36, 8, 18, 0.88);
+#coop-party-hud .coop-hud-dot {
+  display: block;
+  width: var(--party-dot);
+  height: var(--party-dot);
+  flex: 0 0 auto;
+  border: 0;
+  box-shadow: 1px 1px 0 #050308;
+  opacity: 0.85;
 }
-
-.coop-hud-dot {
-  width: 7px;
-  height: 7px;
-  flex-shrink: 0;
-  border: 1px solid #050308;
+/* Local player: the slot square is brightened with a pale pixel edge. */
+#coop-party-hud .coop-hud-row.is-self .coop-hud-dot {
+  opacity: 1;
+  box-shadow: inset 0 2px 0 #fff4e8, 0 0 0 1px var(--slot-accent, #ff4f6d), 1px 1px 0 1px #050308;
 }
-
-.coop-hud-name {
-  width: 82px;
+#coop-party-hud .coop-hud-name {
+  display: block;
+  flex: 0 0 var(--party-name);
+  width: var(--party-name);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--bone);
-  text-shadow: 1px 1px 0 var(--border-dark);
+  text-overflow: clip;
+  color: #c7bdc5;
+  text-shadow: 1px 1px 0 #050308, -1px 0 0 #050308;
 }
-
-.coop-hud-hp-wrap {
+#coop-party-hud .coop-hud-row.is-self .coop-hud-name {
+  color: #fff4e8;
+}
+#coop-party-hud .coop-hud-hp-wrap {
   position: relative;
-  width: 56px;
-  height: 6px;
-  background: #08050c;
-  border: 1px solid var(--border-steel);
+  display: block;
+  flex: 1 1 0;
+  width: auto;
+  min-width: 12px;
+  height: var(--party-bar);
+  margin: 0;
+  padding: 0;
+  background: #0b0710;
+  border: 0;
+  box-shadow: 0 0 0 1px #050308;
   overflow: hidden;
-  flex-shrink: 0;
 }
-
-.coop-hud-hp-fill {
+#coop-party-hud .coop-hud-hp-fill {
   position: absolute;
   top: 0;
   left: 0;
   bottom: 0;
-  width: 100%;
-  background: var(--crimson);
+  box-shadow: none;
 }
-
-.coop-hud-badge {
-  min-width: 56px;
-  text-align: center;
-  padding: 1px 4px;
-  font-size: 8px;
-  color: #ffffff;
-  background: var(--crimson-lo);
-  border: 1px solid var(--crimson-hi);
-  animation: coopDownedPulse 0.9s steps(2) infinite;
+#coop-party-hud .coop-hud-row.is-downed .coop-hud-hp-wrap {
+  background: #37323b;
 }
-
-.coop-hud-badge.reviving {
-  color: #061a10;
-  background: #7df4a8;
-  border-color: #ffffff;
+#coop-party-hud .coop-hud-row.is-downed .coop-hud-name {
+  color: #a39ba3;
+}
+#coop-party-hud .coop-hud-row.is-downed .coop-hud-dot {
+  opacity: 0.55;
+}
+#coop-party-hud .coop-hud-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: var(--party-icon);
+  min-width: 0;
+  height: var(--party-icon);
+  margin: 0 0 0 calc(-1 * var(--party-gap) / 2);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: #b5adb5;
   animation: none;
+  filter: drop-shadow(1px 1px 0 #050308);
 }
-
-.coop-hud-ping {
-  min-width: 34px;
-  text-align: right;
+#coop-party-hud .coop-hud-badge.paused {
+  color: #d8bd84;
+  background: transparent;
+  border: 0;
+}
+#coop-party-hud .coop-hud-badge svg {
+  display: none;
+  width: 100%;
+  height: 100%;
+}
+#coop-party-hud .coop-hud-badge.downed .coop-hud-skull,
+#coop-party-hud .coop-hud-badge.paused .coop-hud-pause {
+  display: block;
+}
+#coop-party-hud .coop-hud-ping {
+  flex: 0 0 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
   font-size: 8px;
-  color: var(--muted-dim);
+  color: #a69bab;
+  opacity: 0.8;
+  text-align: right;
+  text-shadow: 1px 1px 0 #050308;
+}
+@media (max-width: 859px), (max-height: 539px) {
+  #coop-party-hud.coop-party-hud {
+    --party-font: 8px;
+    --party-dot: 5px;
+    --party-gap: 5px;
+    --party-name: 27px;
+    --party-bar: 4px;
+    --party-icon: 8px;
+    gap: 4px;
+    margin-top: 6px;
+  }
+}
+body.touch-active #coop-party-hud.coop-party-hud {
+  --party-font: 8px;
+  --party-dot: 5px;
+  --party-gap: 5px;
+  --party-name: 27px;
+  --party-bar: 4px;
+  --party-icon: 8px;
+  gap: 4px;
+  margin-top: 6px;
+}
+body.touch-active #coop-party-hud .coop-hud-ping {
+  display: none !important;
+}
+@media (pointer: coarse) {
+  #coop-party-hud .coop-hud-ping {
+    display: none !important;
+  }
 }
 
 /* HUD Right — Strict Stepped Pixel-Art Utility Buttons */
@@ -2793,20 +2877,6 @@ body.compact-vh .px-icon-btn .hud-btn-svg {
   .lb-kills-cell {
     font-size: 10px;
   }
-  .coop-hud-row {
-    padding: 2px 5px;
-    gap: 4px;
-    font-size: 8px;
-  }
-  .coop-hud-name {
-    width: 60px;
-  }
-  .coop-hud-hp-wrap {
-    width: 42px;
-  }
-  .coop-hud-badge {
-    min-width: 42px;
-  }
   .lobby-code-val {
     font-size: 17px;
   }
@@ -3640,43 +3710,12 @@ body.kb-open.kb-landscape .lobby-card .lobby-join-row .px-btn {
     font-size: 16px;
   }
 
-  body:not(.touch-active):not(.compact-vh) .coop-party-hud {
-    gap: 6px;
-    margin-top: 6px;
-  }
 
-  body:not(.touch-active):not(.compact-vh) .coop-hud-row {
-    gap: 8px;
-    padding: 5px 10px;
-    font-size: 16px;
-    letter-spacing: 0px;
-  }
 
-  body:not(.touch-active):not(.compact-vh) .coop-hud-dot {
-    width: 10px;
-    height: 10px;
-  }
 
-  body:not(.touch-active):not(.compact-vh) .coop-hud-name {
-    width: 128px;
-  }
 
-  body:not(.touch-active):not(.compact-vh) .coop-hud-hp-wrap {
-    width: 72px;
-    height: 8px;
-  }
 
-  body:not(.touch-active):not(.compact-vh) .coop-hud-badge {
-    min-width: 72px;
-    padding: 2px 6px;
-    font-size: 16px;
-  }
 
-  body:not(.touch-active):not(.compact-vh) .coop-hud-ping {
-    min-width: 56px;
-    font-size: 16px;
-    color: var(--muted);
-  }
 
   body:not(.touch-active):not(.compact-vh) .banner-sub {
     font-size: 32px;
@@ -5688,23 +5727,6 @@ body.reduce-motion .title-tap-prompt {
   box-shadow: 0 0 0 2px #050308, inset 0 0 0 1px var(--slot-accent, #ff4f6d) !important;
 }
 
-.coop-hud-row.is-self {
-  border: 2px solid var(--slot-accent, #ff4f6d) !important;
-  background: rgba(24, 18, 32, 0.92) !important;
-  box-shadow: 0 2px 0 #050308 !important;
-}
-.coop-hud-you-tag {
-  display: inline-block;
-  margin-left: 4px;
-  padding: 1px 4px;
-  font-family: var(--font-px);
-  font-size: 8px;
-  line-height: 1.1;
-  color: #09070b;
-  background: var(--slot-accent, #ff4f6d);
-  border: 1px solid #09070b;
-  flex: 0 0 auto;
-}
 
 @media (min-width: 560px) {
   .title-dock {
@@ -5976,12 +5998,6 @@ body.compact-vh #boss-hud .boss-bar-track {
   background: rgba(112, 82, 18, 0.32);
 }
 
-/* #14: Co-op partner paused badge in party HUD */
-.coop-hud-badge.paused {
-  color: #f4cc7a;
-  background: rgba(46, 34, 14, 0.85);
-  border-color: #9e7b34;
-}
 
 /* #23: Softer idle touch control opacity so arena edges stay readable */
 #touch-joy-base {

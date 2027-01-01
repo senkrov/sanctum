@@ -9787,11 +9787,48 @@ import {
 
   const coopHudScratchPlayers = [];
 
+  function createCoopHudIcon(rows, colorClass) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 ' + rows[0].length + ' ' + rows.length);
+    svg.setAttribute('shape-rendering', 'crispEdges');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('fill', 'currentColor');
+    svg.setAttribute('class', colorClass);
+    for (let y = 0; y < rows.length; y++) {
+      for (let x = 0; x < rows[y].length; x++) {
+        if (rows[y][x] !== '#') continue;
+        const px = document.createElementNS(ns, 'rect');
+        px.setAttribute('x', String(x));
+        px.setAttribute('y', String(y));
+        px.setAttribute('width', '1');
+        px.setAttribute('height', '1');
+        svg.appendChild(px);
+      }
+    }
+    return svg;
+  }
+
+  let coopHudWidthObserver = null;
+  function syncCoopPartyHudWidth() {
+    if (!ui.hpTrack || !ui.coopPartyHud) return;
+    const width = getComputedStyle(ui.hpTrack).width;
+    if (width && width !== '0px' && ui.coopPartyHud.style.width !== width) {
+      ui.coopPartyHud.style.width = width;
+    }
+  }
+
   function updateCoopPartyHud() {
     if (!ui.coopPartyHud) return;
     const showCoop = Boolean(net.active || state.players.length >= 2);
     setClassFlag(ui.coopPartyHud, 'hidden', !showCoop);
     if (!showCoop) return;
+    if (!coopHudWidthObserver && typeof ResizeObserver !== 'undefined' && ui.hpTrack) {
+      coopHudWidthObserver = new ResizeObserver(syncCoopPartyHudWidth);
+      coopHudWidthObserver.observe(ui.hpTrack);
+      window.addEventListener('resize', syncCoopPartyHudWidth);
+    }
+    if (!ui.coopPartyHud.style.width) syncCoopPartyHudWidth();
 
     coopHudScratchPlayers.length = 0;
     let activeMask = 0;
@@ -9833,9 +9870,6 @@ import {
 
         const name = document.createElement('span');
         name.className = 'coop-hud-name';
-        const youTag = document.createElement('span');
-        youTag.className = 'coop-hud-you-tag hidden';
-        youTag.textContent = 'YOU';
 
         const hpWrap = document.createElement('div');
         hpWrap.className = 'coop-hud-hp-wrap';
@@ -9845,56 +9879,48 @@ import {
 
         const badge = document.createElement('span');
         badge.className = 'coop-hud-badge hidden';
+        badge.append(
+          createCoopHudIcon(['.#####.', '#######', '#..#..#', '#..#..#', '###.###', '.##.##.', '.##.##.'], 'coop-hud-skull'),
+          createCoopHudIcon(['##.##', '##.##', '##.##', '##.##', '##.##', '##.##', '##.##'], 'coop-hud-pause')
+        );
 
         const ping = document.createElement('span');
         ping.className = 'coop-hud-ping';
 
-        root.append(dot, name, youTag, hpWrap, badge, ping);
+        root.append(dot, name, hpWrap, badge, ping);
         ui.coopPartyHud.appendChild(root);
-        rec = { root, dot, name, youTag, hpWrap, hpFill, badge, ping };
+        rec = { root, dot, name, hpWrap, hpFill, badge, ping };
         coopHudRowsBySlot.set(slot, rec);
       } else if (rec.root.parentElement !== ui.coopPartyHud) {
         ui.coopPartyHud.appendChild(rec.root);
       }
 
       const isDowned = Boolean(pl.downed || pl.hp <= 0);
+      const isPaused = !isDowned && Boolean(pl.inMenu);
       const isSelfRow = pl === player;
       setClassFlag(rec.root, 'is-downed', isDowned);
       setClassFlag(rec.root, 'is-self', isSelfRow);
       rec.root.style.setProperty('--slot-accent', palColor);
-      setClassFlag(rec.youTag, 'hidden', !isSelfRow);
       setStyleVal(rec.dot, 'background', palColor);
 
-      const callsign = pl.callsign || pl.name || `P${slot + 1}`;
-      const isHostMember = net.active && slot === net.hostSlot;
-      const label = isHostMember ? `${callsign} *` : callsign;
+      const rawCallsign = pl.callsign || pl.name || '';
+      const callsign = String(rawCallsign && rawCallsign !== 'WANDERER' ? rawCallsign : 'P' + (slot + 1));
+      const compact = document.body.classList.contains('touch-active') || window.innerWidth < 860 || window.innerHeight < 540;
+      const label = Array.from(callsign).slice(0, compact ? 4 : 6).join('').trim();
       setTextVal(rec.name, label);
+      if (rec.root.title !== callsign) rec.root.title = callsign;
 
+      setClassFlag(rec.hpWrap, 'hidden', false);
+      setClassFlag(rec.badge, 'hidden', !(isDowned || isPaused));
+      setClassFlag(rec.badge, 'downed', isDowned);
+      setClassFlag(rec.badge, 'paused', isPaused);
+      const revPct = Math.round(clamp(Number(pl.reviveProgress) || 0, 0, 1) * 100);
       if (isDowned) {
-        setClassFlag(rec.hpWrap, 'hidden', true);
-        setClassFlag(rec.badge, 'hidden', false);
-        setClassFlag(rec.badge, 'paused', false);
-        const revPct = Math.round(clamp(Number(pl.reviveProgress) || 0, 0, 1) * 100);
-        const activelyReviving = (pl.reviveRescuers || 0) > 0;
-        if (revPct > 0 && activelyReviving) {
-          setClassFlag(rec.badge, 'reviving', true);
-          setTextVal(rec.badge, `REV ${revPct}%`);
-        } else {
-          setClassFlag(rec.badge, 'reviving', false);
-          setTextVal(rec.badge, 'DOWNED');
-        }
-      } else if (pl.inMenu) {
-        setClassFlag(rec.hpWrap, 'hidden', true);
-        setClassFlag(rec.badge, 'hidden', false);
-        setClassFlag(rec.badge, 'reviving', false);
-        setClassFlag(rec.badge, 'paused', true);
-        setTextVal(rec.badge, `P${slot + 1} PAUSED`);
+        setStyleVal(rec.hpFill, 'width', revPct + '%');
+        setStyleVal(rec.hpFill, 'background', '#a39ba3');
       } else {
-        setClassFlag(rec.hpWrap, 'hidden', false);
-        setClassFlag(rec.badge, 'hidden', true);
-        setClassFlag(rec.badge, 'paused', false);
         const pct = clamp(Math.round((pl.hp / Math.max(1, pl.maxHp || 100)) * 100), 0, 100);
-        setStyleVal(rec.hpFill, 'width', `${pct}%`);
+        setStyleVal(rec.hpFill, 'width', pct + '%');
         setStyleVal(rec.hpFill, 'background', palColor);
       }
 
@@ -9910,8 +9936,16 @@ import {
           }
         }
       }
-      const pingTxt = pingVal > 0 ? `${Math.round(pingVal)}MS` : '--MS';
-      setTextVal(rec.ping, pingTxt);
+      const showPing = pingVal > 150 && !isTouchEnvironment();
+      setClassFlag(rec.ping, 'hidden', !showPing);
+      setTextVal(rec.ping, showPing ? String(Math.round(pingVal)) : '');
+
+      const status = isDowned ? ', downed, revive ' + revPct + '%' : isPaused ? ', paused' : '';
+      const aria = callsign + (isSelfRow ? ' (you)' : '') + status;
+      if (rec.root.getAttribute('aria-label') !== aria) {
+        rec.root.setAttribute('role', 'group');
+        rec.root.setAttribute('aria-label', aria);
+      }
     }
   }
 
