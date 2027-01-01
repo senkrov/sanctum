@@ -1543,8 +1543,15 @@ export class SquadDirector {
   }
 
   getMaxTokens(ctx) {
-    const living = getLivingPlayers(ctx);
-    return 3.5 + Math.max(0, living.length - 1) * 1.25;
+    const nctx = normalizeCtx(ctx);
+    const living = getLivingPlayers(nctx);
+    const wave = Math.max(1, nctx.state.wave || 1);
+    let base;
+    if (wave <= 2) base = 2.2;
+    else if (wave <= 4) base = 2.6;
+    else if (wave <= 7) base = 3.1;
+    else base = Math.min(4.6, 3.1 + (wave - 7) * 0.12);
+    return base + Math.max(0, living.length - 1) * 1.15;
   }
 
   computeActiveTokens(ctx, excludeEnemy = null) {
@@ -3132,6 +3139,109 @@ function stepDirectApproach(nctx, enemy, target, commitDist, speed, dt) {
   return Math.hypot(target.x - enemy.x, target.y - enemy.y) <= commitDist;
 }
 
+// Returns true if a living ally stands inside the firing corridor between shooter and target
+function isShotBlockedByAlly(nctx, shooter, target, clearance = 14) {
+  const dx = target.x - shooter.x;
+  const dy = target.y - shooter.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 24) return false;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const enemies = nctx.state.enemies;
+  for (let i = 0; i < enemies.length; i++) {
+    const o = enemies[i];
+    if (!o || o === shooter || o.dead || o.hp <= 0 || (o.spawnTimer || 0) > 0) continue;
+    const ox = o.x - shooter.x;
+    const oy = o.y - shooter.y;
+    const proj = ox * ux + oy * uy;
+    if (proj <= 10 || proj >= dist - 14) continue;
+    const perp = Math.abs(ox * -uy + oy * ux);
+    if (perp < (o.radius || 15) + clearance) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Smart ranged kiting, strafing, and lateral repositioning around pillars or blocking allies
+function stepRangedKiteAndStrafe(
+  nctx,
+  enemy,
+  target,
+  director,
+  minPrefDist,
+  idealDist,
+  maxPrefDist,
+  speed,
+  dt,
+  blocked = false
+) {
+  const dx = target.x - enemy.x;
+  const dy = target.y - enemy.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const side = enemy.strafeSeed || 1;
+  const tx = -uy * side;
+  const ty = ux * side;
+
+  let vx = 0;
+  let vy = 0;
+  if (blocked) {
+    // Reposition sharply laterally to clear pillar or ally firing line
+    const radial = dist < minPrefDist ? -0.25 : dist > maxPrefDist ? 0.25 : 0;
+    vx = (tx * 0.96 + ux * radial) * speed * 1.18;
+    vy = (ty * 0.96 + uy * radial) * speed * 1.18;
+  } else if (dist < minPrefDist) {
+    // Kite away while strafing so ranged mobs maintain preferred range
+    vx = (-ux * 0.82 + tx * 0.57) * speed * 1.05;
+    vy = (-uy * 0.82 + ty * 0.57) * speed * 1.05;
+  } else if (dist > maxPrefDist) {
+    vx = (ux * 0.86 + tx * 0.35) * speed * 1.1;
+    vy = (uy * 0.86 + ty * 0.35) * speed * 1.1;
+  } else {
+    // Smooth strafe at preferred range
+    const pull = clamp((dist - idealDist) / 140, -0.35, 0.35);
+    vx = (ux * pull + tx * 0.92) * speed * 0.88;
+    vy = (uy * pull + ty * 0.92) * speed * 0.88;
+  }
+
+  const slide = steerMoveEntity(enemy, vx, vy, dt, nctx.arena, speed * 1.2);
+  if (slide.hitWall) {
+    enemy.strafeSeed = -side;
+  }
+  return slide;
+}
+
+// Shieldbearer ally-guard lookup: finds nearest vulnerable ranged/caster ally to interpose in front of
+function findAllyToGuard(nctx, shieldbearer, target) {
+  let best = null;
+  let bestScore = 1e9;
+  const enemies = nctx.state.enemies;
+  for (let i = 0; i < enemies.length; i++) {
+    const o = enemies[i];
+    if (!o || o === shieldbearer || o.dead || o.hp <= 0 || (o.spawnTimer || 0) > 0) continue;
+    if (
+      o.type !== 'acolyte' &&
+      o.type !== 'crossbow' &&
+      o.type !== 'chanter' &&
+      o.type !== 'bomber'
+    ) {
+      continue;
+    }
+    const dToAlly = Math.hypot(o.x - shieldbearer.x, o.y - shieldbearer.y);
+    if (dToAlly > 340) continue;
+    const dAllyToTarget = Math.hypot(target.x - o.x, target.y - o.y);
+    if (dAllyToTarget < 70 || dAllyToTarget > 560) continue;
+    const score = dToAlly + dAllyToTarget * 0.35;
+    if (score < bestScore) {
+      bestScore = score;
+      best = o;
+    }
+  }
+  return best;
+}
+
 function rotateAngleToward(cur, target, maxStep) {
   const diff = normAngle(target - cur);
   if (Math.abs(diff) <= maxStep) return normAngle(target);
@@ -3777,7 +3887,17 @@ const wraithArchetypeHandler = {
         }
       }
 
-      stepPressureOrbit(nctx, e, target, director, 'inner', 64, e.speed, dt);
+      const guardAlly = findAllyToGuard(nctx, e, target);
+      if (guardAlly) {
+        const gdx = target.x - guardAlly.x;
+        const gdy = target.y - guardAlly.y;
+        const gd = Math.hypot(gdx, gdy) || 1;
+        const postX = guardAlly.x + (gdx / gd) * 58;
+        const postY = guardAlly.y + (gdy / gd) * 58;
+        stepTowardPoint(e, postX, postY, e.speed * 1.04, dt, nctx.arena);
+      } else {
+        stepPressureOrbit(nctx, e, target, director, 'inner', 64, e.speed, dt);
+      }
     } else if (e.aiState === 'approach') {
       e.approachTimer = (e.approachTimer || 2.6) - dt;
       if (e.approachTimer <= 0) {
@@ -5108,24 +5228,14 @@ const acolyteArchetypeHandler = {
     if (e.aiState === 'orbit') {
       e.facing = dx >= 0 ? 1 : -1;
       const losClear = hasLineOfSight(e.x, e.y, target.x, target.y, nctx.arena, 10);
+      const allyBlocked = losClear && isShotBlockedByAlly(nctx, e, target, 12);
 
-      if (!losClear) {
-        // Actively strafe laterally at 1.2x speed to peek around occluding stone pillar
-        const peekAng = toTarget + e.strafeSeed * Math.PI * 0.5;
-        const peekStep = e.speed * 1.2 * dt;
-        const slideRes = moveAndSlideEntity(
-          e,
-          Math.cos(peekAng) * peekStep,
-          Math.sin(peekAng) * peekStep,
-          nctx.arena
-        );
-        if (slideRes.hitWall) {
-          e.strafeSeed *= -1;
-        }
+      if (!losClear || allyBlocked) {
+        stepRangedKiteAndStrafe(nctx, e, target, director, 210, 300, 470, e.speed, dt, true);
         return;
       }
 
-      if (e.attackCooldown <= 0 && dist <= 560) {
+      if (e.attackCooldown <= 0 && dist <= 560 && dist >= 130) {
         if (director.requestAttackToken(nctx, e, 1.0, false)) {
           e.aiState = 'windup';
           e._castCount = (e._castCount || 0) + 1;
@@ -5150,11 +5260,7 @@ const acolyteArchetypeHandler = {
         }
       }
 
-      if (dist > 520) {
-        stepDirectApproach(nctx, e, target, 480, e.speed * 1.12, dt);
-      } else {
-        stepPressureOrbit(nctx, e, target, director, 'outer', 260, e.speed, dt);
-      }
+      stepRangedKiteAndStrafe(nctx, e, target, director, 210, 300, 470, e.speed, dt, false);
     } else if (e.aiState === 'windup') {
       const lockState = updateWindupLock(e, dt, () => {
         const curTarget = e.currentTarget || target;
@@ -5325,11 +5431,7 @@ const bomberArchetypeHandler = {
         }
       }
 
-      if (dist > 480) {
-        stepDirectApproach(nctx, e, target, 440, e.speed * 1.15, dt);
-      } else {
-        stepPressureOrbit(nctx, e, target, director, 'outer', 250, e.speed, dt);
-      }
+      stepRangedKiteAndStrafe(nctx, e, target, director, 195, 290, 460, e.speed, dt, false);
     } else if (e.aiState === 'windup') {
       e.parryable = false;
       const lockState = updateWindupLock(
@@ -5504,23 +5606,14 @@ const crossbowArchetypeHandler = {
     if (e.aiState === 'orbit') {
       e.facing = dx >= 0 ? 1 : -1;
       const losClear = hasLineOfSight(e.x, e.y, target.x, target.y, nctx.arena, 8);
+      const allyBlocked = losClear && isShotBlockedByAlly(nctx, e, target, 12);
 
-      if (!losClear) {
-        const peekAng = toTarget + e.strafeSeed * Math.PI * 0.5;
-        const peekStep = e.speed * 1.2 * dt;
-        const slideRes = moveAndSlideEntity(
-          e,
-          Math.cos(peekAng) * peekStep,
-          Math.sin(peekAng) * peekStep,
-          nctx.arena
-        );
-        if (slideRes.hitWall) {
-          e.strafeSeed *= -1;
-        }
+      if (!losClear || allyBlocked) {
+        stepRangedKiteAndStrafe(nctx, e, target, director, 240, 350, 560, e.speed, dt, true);
         return;
       }
 
-      if (e.attackCooldown <= 0 && dist <= 660) {
+      if (e.attackCooldown <= 0 && dist <= 660 && dist >= 150) {
         if (director.requestAttackToken(nctx, e, 1.5, false)) {
           e.aiState = 'windup';
           e.parryable = false;
@@ -5533,11 +5626,7 @@ const crossbowArchetypeHandler = {
         }
       }
 
-      if (dist > 600) {
-        stepDirectApproach(nctx, e, target, 540, e.speed * 1.12, dt);
-      } else {
-        stepPressureOrbit(nctx, e, target, director, 'outer', 300, e.speed, dt);
-      }
+      stepRangedKiteAndStrafe(nctx, e, target, director, 240, 350, 560, e.speed, dt, false);
     } else if (e.aiState === 'windup') {
       e.parryable = false;
       const lockState = updateWindupLock(
@@ -5855,18 +5944,10 @@ const chanterArchetypeHandler = {
     if (e.aiState === 'orbit') {
       e.facing = dx >= 0 ? 1 : -1;
       const losClear = hasLineOfSight(e.x, e.y, target.x, target.y, nctx.arena, 8);
+      const allyBlocked = losClear && isShotBlockedByAlly(nctx, e, target, 12);
 
-      if (!losClear) {
-        const peekAng = toTarget + (e.strafeSeed || 1) * Math.PI * 0.5;
-        const slideRes = moveAndSlideEntity(
-          e,
-          Math.cos(peekAng) * e.speed * 1.2 * dt,
-          Math.sin(peekAng) * e.speed * 1.2 * dt,
-          nctx.arena
-        );
-        if (slideRes.hitWall) {
-          e.strafeSeed = -(e.strafeSeed || 1);
-        }
+      if (!losClear || allyBlocked) {
+        stepRangedKiteAndStrafe(nctx, e, target, director, 240, 320, 480, e.speed, dt, true);
         return;
       }
 
