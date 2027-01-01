@@ -5422,3 +5422,88 @@ body.touch-device .desktop-keyboard-hint {
     margin-bottom: 10px;
   }
 }
+
+/* ============================================================================
+ * MOBILE PIXEL CLARITY, CRISP FONTS & ENHANCED TOUCH CONTROLS
+ * ============================================================================ */
+#game-canvas,
+#postfx-canvas,
+#gate-canvas {
+  image-rendering: -moz-crisp-edges;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+}
+
+body,
+button,
+input,
+.px-panel,
+#hud,
+#title-screen,
+#touch-controls {
+  -webkit-font-smoothing: none;
+  -moz-osx-font-smoothing: grayscale;
+  font-smooth: never;
+  text-rendering: geometricPrecision;
+}
+
+#title-screen {
+  cursor: pointer;
+}
+#title-screen button,
+#title-screen a {
+  cursor: pointer;
+}
+
+/* Touch controls: zero scroll/zoom, generous floating stick & larger thumb-arc buttons */
+#touch-controls,
+#touch-joy-zone,
+#touch-action-zone {
+  touch-action: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
+#touch-joy-base {
+  transition: opacity 0.1s ease;
+}
+#touch-joy-base.active {
+  opacity: 0.96 !important;
+}
+
+.touch-action-btn {
+  transition: transform 0.06s ease, filter 0.06s ease, box-shadow 0.06s ease;
+  border-width: 3px !important;
+}
+.touch-action-btn .touch-btn-label {
+  font-size: 10px !important;
+  letter-spacing: 0.6px;
+  text-shadow: 1px 1px 0 #09070b;
+}
+.touch-action-btn.pressed {
+  transform: scale(1.09) !important;
+  filter: brightness(1.38) !important;
+  box-shadow: 0 0 0 3px #ffffff, 0 0 18px rgba(255, 79, 109, 0.72) !important;
+}
+#touch-parry.pressed {
+  box-shadow: 0 0 0 3px #ffffff, 0 0 18px rgba(92, 225, 255, 0.78) !important;
+}
+#touch-dash.pressed {
+  box-shadow: 0 0 0 3px #ffffff, 0 0 18px rgba(244, 204, 122, 0.78) !important;
+}
+#touch-slash.charging {
+  box-shadow: 0 0 0 3px #f4cc7a, 0 0 16px rgba(244, 204, 122, 0.65) !important;
+}
+#touch-slash.charge-ready {
+  box-shadow: 0 0 0 3px #7df4ff, 0 0 22px rgba(125, 244, 255, 0.85) !important;
+  filter: brightness(1.25) !important;
+}
+#touch-dash.depleted {
+  opacity: 0.48 !important;
+  filter: saturate(0.35) !important;
+}
+#touch-parry.broken {
+  opacity: 0.52 !important;
+  filter: saturate(0.25) !important;
+}

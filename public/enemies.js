@@ -61,46 +61,48 @@ export const DEFAULT_ARENA = Object.freeze({
   ])
 });
 
-const HP_ORB_DEF = Object.freeze({
-  id: 'hp_orb',
-  kind: 'health',
-  healAmount: 10,
-  label: '+10 HP',
-  healthIconIndex: 0,
-  color: '#ff5874',
-  defaultLife: 7.0,
-  persistent: false
+export const POTION_DROP_CONFIG = Object.freeze({
+  maxFloorPotions: 30,
+  regularSmallChance: 0.14,
+  eliteSmallChance: 0.65,
+  eliteLargeChance: 0.15,
+  wardenGuaranteedLarge: true,
+  bossGuaranteedLarge: true
 });
 
-const HP_VIAL_DEF = Object.freeze({
-  id: 'hp_vial',
+const SMALL_POTION_DEF = Object.freeze({
+  id: 'small_potion',
   kind: 'health',
   healAmount: 25,
+  healFull: false,
   label: '+25 HP',
-  healthIconIndex: 1,
-  color: '#7df4a8',
+  healthIconIndex: 0,
+  color: '#ff4f6d',
   defaultLife: Infinity,
   persistent: true
 });
 
-const HP_HEART_DEF = Object.freeze({
-  id: 'hp_heart',
+const LARGE_POTION_DEF = Object.freeze({
+  id: 'large_potion',
   kind: 'health',
   healAmount: 100,
-  label: '100 HP',
-  healthIconIndex: 2,
-  color: '#ff4f6d',
+  healFull: true,
+  label: 'FULL HP',
+  healthIconIndex: 1,
+  color: '#f4cc7a',
   defaultLife: Infinity,
-  persistent: true,
-  crimsonMastery: true
+  persistent: true
 });
 
 export const PICKUP_DEFS = Object.freeze({
-  hp_orb: HP_ORB_DEF,
-  hp_vial: HP_VIAL_DEF,
-  hp_heart: HP_HEART_DEF,
-  hp_small: HP_VIAL_DEF,
-  hp_large: HP_HEART_DEF
+  small_potion: SMALL_POTION_DEF,
+  large_potion: LARGE_POTION_DEF,
+  // Backward-compatible aliases for any legacy callers/snapshots
+  hp_orb: SMALL_POTION_DEF,
+  hp_vial: SMALL_POTION_DEF,
+  hp_small: SMALL_POTION_DEF,
+  hp_heart: LARGE_POTION_DEF,
+  hp_large: LARGE_POTION_DEF
 });
 
 export const ARCHETYPE_DEFS = Object.freeze({
@@ -1999,7 +2001,7 @@ export function spawnSustainPickup(
 
   const nctx = normalizeCtx(ctx);
   const arena = nctx.arena;
-  const pad = (arena.wallPad ?? 56) + 42;
+  const pad = (arena.wallPad ?? 56) + 28;
   let x = clamp(rawX, pad, arena.w - pad);
   let y = clamp(rawY, pad, arena.h - pad);
 
@@ -2010,95 +2012,89 @@ export function spawnSustainPickup(
       const dx = x - pil.x;
       const dy = y - pil.y;
       const d = Math.hypot(dx, dy);
-      if (d < pil.r + 30) {
+      if (d < pil.r + 22) {
         const fallbackAng = Math.atan2(arena.h * 0.5 - pil.y, arena.w * 0.5 - pil.x);
         const ang = d > 0.1 && pass === 0 ? Math.atan2(dy, dx) : fallbackAng;
-        x = clamp(pil.x + Math.cos(ang) * (pil.r + 32), pad, arena.w - pad);
-        y = clamp(pil.y + Math.sin(ang) * (pil.r + 32), pad, arena.h - pad);
+        x = clamp(pil.x + Math.cos(ang) * (pil.r + 24), pad, arena.w - pad);
+        y = clamp(pil.y + Math.sin(ang) * (pil.r + 24), pad, arena.h - pad);
         pushed = true;
       }
     }
     if (!pushed) break;
   }
 
-  const life =
-    customLife !== null && customLife !== undefined ? customLife : def.defaultLife;
-  const persistent = Boolean(def.persistent && !Number.isFinite(life));
-  const safeOwner = ownerOpts && typeof ownerOpts === 'object' ? ownerOpts : null;
+  // Enforce sensible floor cap (30 potions) so perf never degrades across endless waves
+  const list = nctx.state.pickups;
+  const cap = POTION_DROP_CONFIG.maxFloorPotions;
+  if (list.length >= cap) {
+    const evictIdx = list.findIndex((p) => p && p.itemId === 'small_potion');
+    if (evictIdx >= 0) {
+      list.splice(evictIdx, 1);
+    } else if (def.id === 'small_potion') {
+      return null;
+    } else {
+      list.shift();
+    }
+  }
 
+  // Physical pop/bounce arc from dying mob's exact spot
+  const popAng = rand(0, TAU);
+  const popSpd = rand(38, 86);
   const pickup = {
-    id: safeOwner?.id || `sustain_${++pickupIdCounter}`,
+    id: (ownerOpts && ownerOpts.id) || `pot_${++pickupIdCounter}`,
     itemId: def.id,
     def,
     x,
     y,
-    grace: 0.22,
-    life,
-    maxLife: Number.isFinite(life) ? life : Infinity,
-    persistent,
+    vx: Math.cos(popAng) * popSpd,
+    vy: Math.sin(popAng) * popSpd,
+    z: 10,
+    vz: rand(145, 195),
+    bounces: 0,
+    grace: 0.24,
+    life: Infinity,
+    maxLife: Infinity,
+    persistent: true,
     collected: false,
     bobSeed: rand(0, TAU),
-    ownerId: safeOwner?.ownerId ?? null,
-    ownerSlot: typeof safeOwner?.ownerSlot === 'number' ? safeOwner.ownerSlot : null,
-    ownerColor: safeOwner?.ownerColor ?? null,
-    waveIndex: safeOwner?.waveIndex ?? nctx.state.waveIndex ?? 0
+    ownerId: null,
+    ownerSlot: null,
+    ownerColor: null,
+    waveIndex: nctx.state.waveIndex ?? 0
   };
 
-  nctx.state.pickups.push(pickup);
+  list.push(pickup);
   nctx.sfx?.dropSpawn?.();
-  nctx.spawnPixels(x, y - 6, 8, pickup.ownerColor || def.color, 130);
+  nctx.spawnPixels(x, y - 6, 7, def.color, 120);
   return pickup;
 }
 
-export function isPickupOwnerTagged(pickup) {
-  if (!pickup) return false;
-  return (
-    (pickup.ownerId !== null && pickup.ownerId !== undefined && pickup.ownerId !== '') ||
-    typeof pickup.ownerSlot === 'number'
-  );
+export function isPickupOwnerTagged() {
+  return false;
 }
 
 export function canPlayerCollectPickup(pickup, candidatePlayer) {
   if (!pickup || pickup.collected) return false;
   if (
     !candidatePlayer ||
-    candidatePlayer.connected === false ||
+    (candidatePlayer.isRemote && candidatePlayer.connected === false) ||
     candidatePlayer.downed ||
     candidatePlayer.hp <= 0
   ) {
     return false;
   }
-  if (!isPickupOwnerTagged(pickup)) {
-    return true;
+  const maxHp = typeof candidatePlayer.maxHp === 'number' && candidatePlayer.maxHp > 0 ? candidatePlayer.maxHp : 100;
+  // Never consume a potion when already at full HP — leave it on the floor for co-op or later!
+  if ((candidatePlayer.hp || 0) >= maxHp - 0.01) {
+    return false;
   }
-  if (
-    pickup.ownerId !== null &&
-    pickup.ownerId !== undefined &&
-    pickup.ownerId !== '' &&
-    candidatePlayer.id === pickup.ownerId
-  ) {
-    return true;
-  }
-  if (typeof pickup.ownerSlot === 'number' && candidatePlayer.slot === pickup.ownerSlot) {
-    return true;
-  }
-  return false;
+  return true;
 }
 
 export function collectSustainPickup(ctx, pickup, collectorPlayer) {
   if (!pickup || pickup.collected) return false;
   const nctx = normalizeCtx(ctx);
-  const living = getLivingPlayers(nctx);
-
-  let collector = collectorPlayer || null;
-  if (!collector) {
-    if (isPickupOwnerTagged(pickup)) {
-      collector = living.find((pl) => canPlayerCollectPickup(pickup, pl)) || null;
-    } else {
-      collector = living[0] || null;
-    }
-  }
-
+  const collector = collectorPlayer || null;
   if (!collector || !canPlayerCollectPickup(pickup, collector)) {
     return false;
   }
@@ -2114,132 +2110,36 @@ export function collectSustainPickup(ctx, pickup, collectorPlayer) {
     collector.hp = collector.maxHp;
   }
 
+  const prevHp = collector.hp;
   const fxX = pickup.x ?? collector.x;
   const fxY = (pickup.y ?? collector.y) - 8;
 
-  if (def.id === 'hp_heart' || def.crimsonMastery) {
-    if (collector.hp >= collector.maxHp * 0.85) {
-      // Crimson Mastery: permanent +10 MAX HP & full top-off
-      collector.maxHp += 10;
-      collector.hp = collector.maxHp;
-      collector.hpTrail = Math.max(collector.hpTrail || 0, collector.hp);
-      if (typeof nctx.sfx?.crimsonMastery === 'function') {
-        nctx.sfx.crimsonMastery();
-      } else {
-        nctx.sfx?.pickup?.(true);
-      }
-      nctx.spawnPixels(fxX, fxY, 14, '#f4cc7a', 190);
-      nctx.spawnPixels(fxX, fxY, 10, '#ff4f6d', 165);
-      emitArenaPopup(nctx, collector.x, collector.y - 26, '+10 MAX HP', '#f4cc7a', 13);
-    } else {
-      collector.hp = Math.min(collector.maxHp, collector.hp + 100);
-      collector.hpTrail = Math.max(collector.hpTrail || 0, collector.hp);
-      nctx.sfx?.pickup?.(false);
-      nctx.spawnPixels(fxX, fxY, 16, '#ff6b86', 175);
-      emitArenaPopup(nctx, collector.x, collector.y - 26, '+100 HP', '#ff6b86', 12);
-    }
+  if (def.healFull || def.id === 'large_potion') {
+    collector.hp = collector.maxHp;
+    collector.hpTrail = Math.max(collector.hpTrail || 0, collector.hp);
+    const gained = Math.max(1, Math.round(collector.hp - prevHp));
+    if (typeof nctx.sfx?.pickupVial === 'function') nctx.sfx.pickupVial();
+    else nctx.sfx?.pickup?.(true);
+    nctx.spawnPixels(fxX, fxY, 14, '#f4cc7a', 180);
+    nctx.spawnPixels(fxX, fxY, 10, '#ff4f6d', 155);
+    emitArenaPopup(nctx, collector.x, collector.y - 26, `+${gained} HP`, '#f4cc7a', 13);
     return true;
   }
 
-  const healAmt = Math.max(1, Math.round(def.healAmount || 10));
+  const healAmt = Math.max(1, Math.round(def.healAmount || 25));
   collector.hp = Math.min(collector.maxHp, collector.hp + healAmt);
   collector.hpTrail = Math.max(collector.hpTrail || 0, collector.hp);
-  if (def.id === 'hp_vial' && typeof nctx.sfx?.pickupVial === 'function') {
-    nctx.sfx.pickupVial();
-  } else if (typeof nctx.sfx?.pickupOrb === 'function') {
-    nctx.sfx.pickupOrb();
-  } else {
-    nctx.sfx?.pickup?.(false);
-  }
-  nctx.spawnPixels(fxX, fxY, 10, def.color || '#7df4a8', 165);
-  emitArenaPopup(
-    nctx,
-    collector.x,
-    collector.y - 26,
-    `+${healAmt} HP`,
-    def.color || '#7df4a8',
-    12
-  );
+  const gained = Math.max(1, Math.round(collector.hp - prevHp));
+  if (typeof nctx.sfx?.pickupOrb === 'function') nctx.sfx.pickupOrb();
+  else nctx.sfx?.pickup?.(false);
+  nctx.spawnPixels(fxX, fxY, 10, '#ff4f6d', 155);
+  emitArenaPopup(nctx, collector.x, collector.y - 26, `+${gained} HP`, '#ff6b86', 12);
   return true;
 }
 
-export function autoCollectPersistentDrops(ctx) {
-  const nctx = normalizeCtx(ctx);
-  const living = getLivingPlayers(nctx);
-  const activeParty = getActivePartyPlayers(nctx);
-  if (living.length === 0) return 0;
-
-  const pickups = nctx.state.pickups;
-  let heartRr = 0;
-  let vialRr = 0;
-  let collectedCount = 0;
-
-  for (const p of pickups) {
-    if (!p || p.collected) continue;
-    const isPersistent = Boolean(p.persistent || !Number.isFinite(p.life));
-    if (!isPersistent) continue;
-
-    if (isPickupOwnerTagged(p)) {
-      const ownerLiving = living.find((pl) => canPlayerCollectPickup(p, pl)) || null;
-      if (ownerLiving) {
-        if (collectSustainPickup(nctx, p, ownerLiving)) {
-          collectedCount++;
-        }
-      } else {
-        const ownerStillInParty = activeParty.some(
-          (pl) =>
-            (p.ownerId && pl.id === p.ownerId) ||
-            (typeof p.ownerSlot === 'number' && pl.slot === p.ownerSlot)
-        );
-        if (!ownerStillInParty) {
-          // Disconnected player's drop expires cleanly on wave transition rather than double-stacking a survivor
-          p.collected = true;
-        }
-      }
-      continue;
-    }
-
-    const def = p.def || PICKUP_DEFS[p.itemId];
-    const isHeart = Boolean(def && (def.id === 'hp_heart' || def.crimsonMastery));
-
-    let recipient = null;
-    if (isHeart) {
-      recipient = living[heartRr % living.length];
-      heartRr++;
-    } else {
-      // Prioritize most injured living teammate for untagged vials; round-robin when tied/full
-      let bestRatio = 1;
-      for (let i = 0; i < living.length; i++) {
-        const idx = (vialRr + i) % living.length;
-        const cand = living[idx];
-        const ratio = cand.hp / (cand.maxHp || 100);
-        if (ratio < 1 - 1e-6 && ratio < bestRatio - 1e-6) {
-          bestRatio = ratio;
-          recipient = cand;
-        }
-      }
-      if (!recipient) {
-        recipient = living[vialRr % living.length];
-      }
-      vialRr++;
-    }
-
-    if (collectSustainPickup(nctx, p, recipient)) {
-      collectedCount++;
-    }
-  }
-
-  // Prune collected items in-place so external references to state.pickups stay valid
-  let writeIdx = 0;
-  for (let i = 0; i < pickups.length; i++) {
-    const item = pickups[i];
-    if (item && !item.collected) {
-      pickups[writeIdx++] = item;
-    }
-  }
-  pickups.length = writeIdx;
-
-  return collectedCount;
+export function autoCollectPersistentDrops() {
+  // Potions never auto-collect or disappear; players physically walk over them when injured.
+  return 0;
 }
 
 // ----------------------------------------------------------------------------
@@ -2909,21 +2809,19 @@ export function handleEnemyDeathEffects(ctx, enemy) {
   const isWarden =
     !isMajorBoss && (WARDEN_IDS.includes(enemy.type) || Boolean(enemy.isWarden));
 
-  if (isMajorBoss) {
-    const owners = buildBossDropDescriptors(dropLedger.hearts);
-    const spreadR = owners.length > 1 ? 30 : 0;
-    for (let i = 0; i < owners.length; i++) {
-      const ang = (i * TAU) / owners.length;
+  if (isMajorBoss && POTION_DROP_CONFIG.bossGuaranteedLarge) {
+    const count = Math.max(1, activeParty.length || fallbackPartyCount);
+    const spreadR = count > 1 ? 26 : 0;
+    for (let i = 0; i < count; i++) {
+      const ang = (i * TAU) / count;
       spawnSustainPickup(
         nctx,
-        'hp_heart',
+        'large_potion',
         enemy.x + Math.cos(ang) * spreadR,
-        enemy.y + Math.sin(ang) * spreadR,
-        Infinity,
-        owners[i]
+        enemy.y + Math.sin(ang) * spreadR
       );
     }
-  } else if (isWarden) {
+  } else if (isWarden && POTION_DROP_CONFIG.wardenGuaranteedLarge) {
     const hasLivingSentinelSibling =
       enemy.type === 'midboss_sentinels' &&
       nctx.state.enemies.some(
@@ -2935,24 +2833,28 @@ export function handleEnemyDeathEffects(ctx, enemy) {
           o.type === 'midboss_sentinels' &&
           (!enemy.duoGroupId || o.duoGroupId === enemy.duoGroupId)
       );
-
     if (!hasLivingSentinelSibling) {
-      const owners = buildBossDropDescriptors(dropLedger.vials);
-      const spreadR = owners.length > 1 ? 26 : 0;
-      for (let i = 0; i < owners.length; i++) {
-        const ang = (i * TAU) / owners.length;
+      const count = Math.max(1, activeParty.length || fallbackPartyCount);
+      const spreadR = count > 1 ? 24 : 0;
+      for (let i = 0; i < count; i++) {
+        const ang = (i * TAU) / count;
         spawnSustainPickup(
           nctx,
-          'hp_vial',
+          'large_potion',
           enemy.x + Math.cos(ang) * spreadR,
-          enemy.y + Math.sin(ang) * spreadR,
-          Infinity,
-          owners[i]
+          enemy.y + Math.sin(ang) * spreadR
         );
       }
     }
   } else if (enemy.isElite) {
-    spawnSustainPickup(nctx, 'hp_orb', enemy.x, enemy.y, 7.0);
+    const roll = Math.random();
+    if (roll < POTION_DROP_CONFIG.eliteLargeChance) {
+      spawnSustainPickup(nctx, 'large_potion', enemy.x, enemy.y);
+    } else if (roll < POTION_DROP_CONFIG.eliteLargeChance + POTION_DROP_CONFIG.eliteSmallChance) {
+      spawnSustainPickup(nctx, 'small_potion', enemy.x, enemy.y);
+    }
+  } else if (Math.random() < POTION_DROP_CONFIG.regularSmallChance) {
+    spawnSustainPickup(nctx, 'small_potion', enemy.x, enemy.y);
   }
 }
 
@@ -10483,7 +10385,7 @@ function updateHeadlessBallistics(nctx, dt) {
 
           if (
             canDeflect &&
-            ((pl.shieldPowerWindow || 0) > 0 || (pl.parryDeflectGrace || 0) > 0) &&
+            ((pl.shieldActive && (pl.shieldPowerWindow || 0) > 0) || (pl.parryDeflectGrace || 0) > 0) &&
             dToPl <= (pl.radius || 14) + pRad + 36
           ) {
             p.friendly = true;

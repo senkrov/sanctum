@@ -97,18 +97,22 @@ export function createTitleGateRenderer(canvas, atlas) {
   }
 
   function resize(vw, vh) {
-    const w = Math.max(1, Math.round(vw));
-    const h = Math.max(1, Math.round(vh));
+    const dpr = Math.min(3, Math.max(1, (typeof window !== 'undefined' && window.devicePixelRatio) || 1));
+    const cssW = Math.max(1, Math.round(vw));
+    const cssH = Math.max(1, Math.round(vh));
+    const w = Math.max(1, Math.round(cssW * dpr));
+    const h = Math.max(1, Math.round(cssH * dpr));
+    canvas.style.width = `${cssW}px`;
+    canvas.style.height = `${cssH}px`;
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
     }
-    // Choose crisp integer pixel scale so logical height sits around 170-240px on desktop
-    // and ~190-260px on mobile portrait/landscape
-    const minDim = Math.min(w, h);
-    if (minDim >= 950) pxScale = 5;
-    else if (minDim >= 650) pxScale = 4;
-    else if (minDim >= 440) pxScale = 3;
+    // Choose crisp integer device-pixel scale so every texel snaps to whole physical pixels
+    const minCss = Math.min(cssW, cssH);
+    const baseScale = minCss >= 950 ? 5 : minCss >= 650 ? 4 : minCss >= 440 ? 3 : 2;
+    pxScale = Math.max(2, Math.round(baseScale * dpr));
+    if (false) pxScale = 3;
     else pxScale = 2;
 
     const nextW = Math.max(160, Math.ceil(w / pxScale));

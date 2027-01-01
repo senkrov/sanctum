@@ -366,14 +366,12 @@ import {
       this.registerProceduralGroup('enemy_censer', this.makeCenserStrip());
       this.registerProceduralGroup('enemy_executioner', this.makeExecutionerStrip());
 
-      // B. 3 Sustain Drop 32x32 Sprites (+10 HP Orb, +25 HP Vial, 100 HP Heart) + 16x16 Elite Crown
-      const orbSprite = this.makeBloodOrbSprite();
-      const vialSprite = this.makeSmallVialSprite();
-      const heartSprite = this.makeLargeHeartSprite();
-      this.registerProceduralGroup('health_drops', [orbSprite, vialSprite, heartSprite]);
-      this.registerProceduralGroup('drop_orb', [orbSprite]);
-      this.registerProceduralGroup('drop_vial', [vialSprite]);
-      this.registerProceduralGroup('drop_heart', [heartSprite]);
+      // B. 2 Chunky Pixel-Art Red Health Flask Sprites (Small Potion +25 HP, Large Potion Full HP)
+      const smallPotSprite = this.makeSmallPotionSprite();
+      const largePotSprite = this.makeLargePotionSprite();
+      this.registerProceduralGroup('health_drops', [smallPotSprite, largePotSprite]);
+      this.registerProceduralGroup('drop_small_potion', [smallPotSprite]);
+      this.registerProceduralGroup('drop_large_potion', [largePotSprite]);
       this.registerProceduralGroup('elite_crown', this.makeEliteCrownFrames());
 
       // C. 5 Mid-Boss Wardens + 5th Major Boss (64x64, 4 frames each: 0..1 idle/walk, 2 windup, 3 strike)
@@ -988,6 +986,81 @@ import {
     // ------------------------------------------------------------------------
     // B. SUSTAIN DROP SPRITES (32x32) & ANIMATED BLOOD-CROWNED ELITE CROWN (16x16)
     // ------------------------------------------------------------------------
+
+    makeSmallPotionSprite() {
+      // Compact 32x32 chunky pixel-art Small Red Health Flask (+25 HP)
+      const c = document.createElement('canvas');
+      c.width = 32;
+      c.height = 32;
+      const g = c.getContext('2d');
+      g.imageSmoothingEnabled = false;
+      const px = (x, y, w, h, col) => { g.fillStyle = col; g.fillRect(x, y, w, h); };
+      // Cork stopper
+      px(13, 8, 6, 4, '#09070b');
+      px(14, 9, 4, 2, '#d4822a');
+      px(14, 9, 2, 1, '#f4cc7a');
+      // Bottle neck & rim
+      px(12, 11, 8, 3, '#09070b');
+      px(13, 12, 6, 1, '#c4b2ac');
+      px(13, 13, 6, 3, '#09070b');
+      px(14, 13, 4, 3, '#8a8086');
+      // Round chunky flask body outline
+      px(10, 16, 12, 2, '#09070b');
+      px(9, 18, 14, 7, '#09070b');
+      px(10, 25, 12, 2, '#09070b');
+      px(12, 27, 8, 1, '#09070b');
+      // Deep crimson glass + liquid fill
+      px(11, 17, 10, 1, '#3a060e');
+      px(10, 18, 12, 7, '#b81226');
+      px(11, 25, 10, 1, '#700a18');
+      px(10, 23, 12, 2, '#700a18');
+      // Bright crimson liquid highlight + crisp white glass glint
+      px(11, 19, 8, 4, '#f22038');
+      px(11, 19, 3, 2, '#ff4f6d');
+      px(11, 18, 2, 2, '#fff2f4');
+      px(19, 21, 1, 2, '#ffe6ea');
+      return c;
+    }
+
+    makeLargePotionSprite() {
+      // Big 32x32 ornate chunky pixel-art Large Red Health Flask (Full HP)
+      const c = document.createElement('canvas');
+      c.width = 32;
+      c.height = 32;
+      const g = c.getContext('2d');
+      g.imageSmoothingEnabled = false;
+      const px = (x, y, w, h, col) => { g.fillStyle = col; g.fillRect(x, y, w, h); };
+      // Gilded stopper & wide ornate rim
+      px(12, 4, 8, 4, '#09070b');
+      px(13, 5, 6, 2, '#f4cc7a');
+      px(14, 5, 3, 1, '#fff2f4');
+      px(10, 7, 12, 3, '#09070b');
+      px(11, 8, 10, 1, '#f4cc7a');
+      // Neck with gold collar
+      px(12, 10, 8, 4, '#09070b');
+      px(13, 10, 6, 2, '#d4822a');
+      px(13, 12, 6, 2, '#c4b2ac');
+      // Big broad potion flask outline
+      px(8, 13, 16, 2, '#09070b');
+      px(6, 15, 20, 10, '#09070b');
+      px(7, 25, 18, 2, '#09070b');
+      px(9, 27, 14, 2, '#09070b');
+      // Rich crimson liquid + gold trim shoulders
+      px(9, 14, 14, 1, '#f4cc7a');
+      px(7, 15, 18, 10, '#b81226');
+      px(8, 25, 16, 2, '#700a18');
+      px(10, 27, 12, 1, '#3a060e');
+      // Bright vibrant red core + bold cross-cut pixel glass shine
+      px(8, 16, 14, 7, '#f22038');
+      px(9, 17, 6, 4, '#ff4f6d');
+      px(8, 16, 3, 3, '#fff2f4');
+      px(11, 16, 2, 1, '#ffe6ea');
+      px(22, 19, 2, 4, '#ffe6ea');
+      // Gold emblem band at base
+      px(8, 24, 16, 1, '#d4822a');
+      px(14, 23, 4, 3, '#f4cc7a');
+      return c;
+    }
 
     makeBloodOrbSprite() {
       return this.createPixelSprite(32, (px) => {
@@ -2460,12 +2533,11 @@ import {
   function applyUnifiedUiScale(vw, vh) {
     const minDim = Math.min(vw, vh);
     let base = 1.0;
-    if (minDim >= 950) base = 1.45;
-    else if (minDim >= 680) base = 1.12;
-    else if (minDim >= 520) base = 0.94;
-    else base = 0.80;
-    const finalScale = base;
-    document.documentElement.style.setProperty('--ui-scale', finalScale.toFixed(3));
+    if (minDim >= 950) base = 1.5;
+    else if (minDim >= 680) base = 1.25;
+    else if (minDim >= 480) base = 1.0;
+    else base = 0.875;
+    document.documentElement.style.setProperty('--ui-scale', String(base));
   }
 
   function syncSettingsDom() {
@@ -4079,30 +4151,36 @@ import {
       for (const p of state.pickups) {
         if (p && p.id) prevPickups.set(p.id, p);
       }
-      state.pickups = snap.pickups
-        .map((pk) => {
-          if (!pk) return null;
-          const def = PICKUP_DEFS[pk.itemId] || PICKUP_DEFS.hp_orb;
-          const prev = prevPickups.get(pk.id);
-          return {
-            id: pk.id,
-            itemId: def.id,
-            def,
-            x: pk.x,
-            y: pk.y,
-            life: pk.life === null || pk.life === undefined ? Infinity : pk.life,
-            maxLife: pk.maxLife === null || pk.maxLife === undefined ? Infinity : pk.maxLife,
-            persistent: Boolean(pk.persistent),
-            grace: pk.grace ?? 0,
-            collected: false,
-            bobSeed: prev ? prev.bobSeed : rand(0, TAU),
-            _claimedByMe: prev ? Boolean(prev._claimedByMe) : false,
-            ownerSlot: typeof pk.ownerSlot === 'number' ? pk.ownerSlot : null,
-            ownerId: pk.ownerId ?? null,
-            ownerColor: pk.ownerColor ?? null
-          };
-        })
-        .filter(Boolean);
+      const nextPickups = [];
+      for (let i = 0; i < snap.pickups.length; i++) {
+        const pk = snap.pickups[i];
+        if (!pk || !pk.id) continue;
+        const def = PICKUP_DEFS[pk.itemId];
+        if (!def) continue;
+        const prev = prevPickups.get(pk.id);
+        nextPickups.push({
+          id: pk.id,
+          itemId: def.id,
+          def,
+          x: pk.x,
+          y: pk.y,
+          vx: 0,
+          vy: 0,
+          z: typeof pk.z === 'number' ? pk.z : (prev ? prev.z || 0 : 0),
+          vz: 0,
+          life: Infinity,
+          maxLife: Infinity,
+          persistent: true,
+          grace: pk.grace ?? 0,
+          collected: false,
+          bobSeed: prev ? prev.bobSeed : rand(0, TAU),
+          _claimedByMe: prev ? Boolean(prev._claimedByMe) : false,
+          ownerSlot: null,
+          ownerId: null,
+          ownerColor: null
+        });
+      }
+      state.pickups = nextPickups;
     }
 
     // 6. Projectiles by netId (preserving very fresh local Parry Wave previews)
@@ -4779,7 +4857,7 @@ import {
 
         // Persistent boss drops were auto-awarded on wave clear by Host
         if (Array.isArray(state.pickups) && state.pickups.length > 0) {
-          state.pickups = state.pickups.filter((pk) => pk && !pk.persistent && !pk.collected);
+          state.pickups = state.pickups.filter((pk) => pk && !pk.collected);
         }
 
         if (typeof msg.nextWaveIndex === 'number' && msg.nextWaveIndex !== state.waveIndex) {
@@ -6128,7 +6206,11 @@ import {
     updateHud();
   }
 
+  let _lastTitleStartAt = 0;
   function beginPlayTransition() {
+    const nowMs = performance.now();
+    if (nowMs - _lastTitleStartAt < 400) return;
+    _lastTitleStartAt = nowMs;
     if (!atlas.loaded) return;
     if (state.mode === 'entering') return;
     if (!titleGate) {
@@ -6709,6 +6791,7 @@ import {
     for (let i = 0; i < capCount; i++) {
       const ang = angleCenter === null ? rand(0, TAU) : angleCenter + rand(-spread, spread);
       const spd = rand(speed * 0.3, speed);
+      if (state.particles.length >= 120) state.particles.shift();
       state.particles.push({
         x,
         y,
@@ -6906,7 +6989,7 @@ import {
     }
 
     // 1. Smash Power-Shield Window (first 0.13s of pressing K): 0 endurance cost Perfect Parry!
-    if (canParry && (targetPlayer.shieldPowerWindow > 0 || targetPlayer.parryDeflectGrace > 0)) {
+    if (canParry && ((targetPlayer.shieldActive && targetPlayer.shieldPowerWindow > 0) || targetPlayer.parryDeflectGrace > 0)) {
       if (targetPlayer.parryDeflectGrace <= 0) {
         triggerPerfectParry(targetPlayer, srcX, srcY, attacker);
       } else if (attacker && !attacker.isBoss) {
@@ -7333,6 +7416,7 @@ import {
     if (state.afterImages.length >= MAX_AFTER_IMAGES) {
       state.afterImages.shift();
     }
+    if (state.afterImages.length >= 24) state.afterImages.shift();
     state.afterImages.push({
       x: pl.x,
       y: pl.y,
@@ -7419,7 +7503,7 @@ import {
 
   function checkProjectileParry(pl = player) {
     if (!pl || pl.downed || pl.hp <= 0) return;
-    if (pl.shieldPowerWindow <= 0 && pl.parryDeflectGrace <= 0) return;
+    if (!((pl.shieldActive && pl.shieldPowerWindow > 0) || pl.parryDeflectGrace > 0)) return;
     for (const p of state.projectiles) {
       if (p.friendly || p.dead || p.unblockable || p.tier === 'heavy') continue;
       if (Math.hypot(p.x - pl.x, p.y - pl.y) <= pl.radius + p.radius + 36) {
@@ -8735,7 +8819,11 @@ import {
         }
         if (net.isHost) {
           resolveArenaBoundsAndPillarsModule(peer, ARENA);
-          if (!peer.downed && peer.hp > 0 && peer.shieldPowerWindow > 0) {
+          if (peer.parryDeflectGrace > 0) {
+            peer.parryDeflectGrace = Math.max(0, peer.parryDeflectGrace - dt);
+          }
+          if (!peer.shieldActive) peer.shieldPowerWindow = 0;
+          if (!peer.downed && peer.hp > 0 && ((peer.shieldActive && peer.shieldPowerWindow > 0) || peer.parryDeflectGrace > 0)) {
             checkProjectileParry(peer);
           }
         }
@@ -8764,27 +8852,44 @@ import {
 
       const livingPlayers = getLivingPlayers(ectx);
 
-      // Update battlefield sustain pickups across all living players (enforcing owner-tagged boss drops!)
+      // Update floor health potions (physical hop/bounce settle, zero despawn, zero magnet, injured walk-over only)
       let pkWrite = 0;
+      const potPad = (ARENA.wallPad || 56) + 22;
       for (let i = 0; i < state.pickups.length; i++) {
         const p = state.pickups[i];
-        if (!p) continue;
-        if (p.grace > 0) p.grace -= dt;
-        if (Number.isFinite(p.life)) {
-          p.life -= dt;
+        if (!p || p.collected) continue;
+        if (p.grace > 0) p.grace = Math.max(0, p.grace - dt);
+        if ((p.z || 0) > 0 || (p.vz || 0) !== 0 || Math.abs(p.vx || 0) > 1 || Math.abs(p.vy || 0) > 1) {
+          p.x = clamp(p.x + (p.vx || 0) * dt, potPad, ARENA.w - potPad);
+          p.y = clamp(p.y + (p.vy || 0) * dt, potPad, ARENA.h - potPad);
+          p.vz = (p.vz || 0) - 540 * dt;
+          p.z = (p.z || 0) + p.vz * dt;
+          if (p.z <= 0) {
+            p.z = 0;
+            if (Math.abs(p.vz) > 45 && (p.bounces || 0) < 2) {
+              p.vz = -p.vz * 0.36;
+              p.vx = (p.vx || 0) * 0.55;
+              p.vy = (p.vy || 0) * 0.55;
+              p.bounces = (p.bounces || 0) + 1;
+            } else {
+              p.vz = 0;
+              p.vx = 0;
+              p.vy = 0;
+            }
+          }
         }
-        if (p.grace <= 0 && !p.collected && p.life > 0) {
+        if (p.grace <= 0 && !p.collected) {
           for (const pl of livingPlayers) {
             if (
               canPlayerCollectPickup(p, pl) &&
-              Math.hypot(pl.x - p.x, pl.y - p.y) <= pl.radius + 21
+              Math.hypot(pl.x - p.x, pl.y - p.y) <= (pl.radius || 14) + 18
             ) {
               collectPickup(p, pl);
               break;
             }
           }
         }
-        if (!p.collected && p.life > 0) {
+        if (!p.collected) {
           state.pickups[pkWrite++] = p;
         }
       }
@@ -9043,7 +9148,7 @@ import {
             const dToPl = Math.hypot(pl.x - p.x, pl.y - p.y);
             if (
               canDeflectShot &&
-              (pl.shieldPowerWindow > 0 || pl.parryDeflectGrace > 0) &&
+              ((pl.shieldActive && pl.shieldPowerWindow > 0) || pl.parryDeflectGrace > 0) &&
               dToPl <= pl.radius + p.radius + 36
             ) {
               checkProjectileParry(pl);
@@ -9726,6 +9831,8 @@ import {
 
     if (input.mode === 'touch') {
       setClassFlag(ui.touchSlash, 'empowered', player.empowered);
+      setClassFlag(ui.touchSlash, 'charging', player.attackState === 'iaijutsu_charge');
+      setClassFlag(ui.touchSlash, 'charge-ready', player.attackState === 'iaijutsu_charge' && player.iaijutsuReady);
       setClassFlag(ui.touchParry, 'alert', state.parryAlertActive && !shieldBroken);
       setClassFlag(ui.touchParry, 'broken', shieldBroken);
       if (ui.touchParryFill) {
@@ -10434,9 +10541,9 @@ import {
       );
       ctx.clip();
 
-      ctx.translate(vp.centerX, vp.centerY);
+      ctx.translate(Math.round(vp.centerX), Math.round(vp.centerY));
       ctx.scale(vp.viewScale, vp.viewScale);
-      ctx.translate(-Math.round(state.camX) + state.shakeX, -Math.round(state.camY) + state.shakeY);
+      ctx.translate(-Math.round(state.camX) + Math.round(state.shakeX), -Math.round(state.camY) + Math.round(state.shakeY));
     }
 
     // 1. Pixel stone floor
@@ -11188,73 +11295,53 @@ import {
   const postFx = createRisographPostProcessor(arenaSceneCanvas, postFxCanvas);
 
   function drawPickup(p) {
-    if (!atlas.loaded || !p) return;
+    if (!atlas.loaded || !p || p.collected) return;
     const def = p.def || PICKUP_DEFS[p.itemId];
     if (!def) return;
-    const isHealth = def.kind === 'health';
-    const isFiniteLife = Number.isFinite(p.life);
-    const blinkWindow = isHealth ? 2.6 : 3.5;
-    if (isFiniteLife && p.life < blinkWindow) {
-      const blinkRate = p.life < 1.3 ? 18 : 10;
-      if (Math.floor(state.time * blinkRate) % 2 === 0) return;
-    }
 
-    const isCoop = Boolean(net.active || state.players.length > 1);
-    const ownerTagged = isPickupOwnerTagged(p);
-    const belongsToLocal =
-      !ownerTagged ||
-      (typeof p.ownerSlot === 'number' && p.ownerSlot === player.slot) ||
-      (p.ownerId && p.ownerId === player.id) ||
-      canPlayerCollectPickup(p, player);
-    const pickupAlpha = isCoop && ownerTagged && !belongsToLocal ? 0.55 : 1.0;
-    const ownerRingColor = isCoop && ownerTagged && p.ownerColor ? p.ownerColor : null;
-
+    const isLarge = def.id === 'large_potion' || Boolean(def.healFull);
     const ix = Math.round(p.x);
     const iy = Math.round(p.y);
-    const bob = Math.round(Math.sin(state.time * 4.8 + (p.bobSeed || 0)) * 3);
-    const spr = isHealth
-      ? atlas.frames.health_drops?.[def.healthIconIndex]
-      : atlas.frames.pickups?.[def.iconIndex];
+    const zOff = Math.round(p.z || 0);
+    const spr = atlas.frames.health_drops?.[isLarge ? 1 : 0];
+    const drawSize = isLarge ? 56 : 46;
+    const half = drawSize >> 1;
 
     ctx.save();
-    ctx.globalAlpha = pickupAlpha;
-    drawPixelShadow(ix, iy + 8, 12, 5);
+    // Crisp floor shadow (shrinks slightly while hopping)
+    const shScale = clamp(1 - zOff / 48, 0.55, 1);
+    drawPixelShadow(ix, iy + 7, Math.round((isLarge ? 14 : 10) * shScale), Math.round((isLarge ? 6 : 4) * shScale));
 
-    const frac =
-      isFiniteLife && Number.isFinite(p.maxLife) && p.maxLife > 0
-        ? clamp(p.life / p.maxLife, 0, 1)
-        : 1;
-    ctx.strokeStyle = ownerRingColor || (isHealth ? 'rgba(255, 255, 255, 0.22)' : def.color);
-    ctx.lineWidth = ownerRingColor ? 3 : 2;
+    // Subtle ground aura so potions remain readable in dense fights
+    ctx.strokeStyle = isLarge ? 'rgba(244, 204, 122, 0.48)' : 'rgba(255, 79, 109, 0.36)';
+    ctx.lineWidth = isLarge ? 2 : 1.5;
     ctx.beginPath();
-    ctx.ellipse(ix, iy + 6, 17, 7, 0, 0, TAU);
+    ctx.ellipse(ix, iy + 6, isLarge ? 15 : 11, isLarge ? 6 : 4.5, 0, 0, TAU);
     ctx.stroke();
-
-    if (isHealth) {
-      ctx.strokeStyle =
-        ownerRingColor || (isFiniteLife && p.life < 2.6 ? '#ffe28a' : def.color);
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.ellipse(ix, iy + 6, 17, 7, 0, -Math.PI * 0.5, -Math.PI * 0.5 + TAU * frac);
-      ctx.stroke();
-    }
 
     if (spr) {
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(spr, ix - 32, iy - 38 + bob, 64, 64);
+      ctx.drawImage(spr, ix - half, iy - drawSize + 10 - zOff, drawSize, drawSize);
     }
 
-    const labelText =
-      isHealth && isFiniteLife && p.life <= 4.5
-        ? `${def.label} ${Math.ceil(p.life)}S`
-        : def.label;
-    ctx.font = '10px "SanctumPixel", monospace';
+    // Subtle periodic pixel glint sparkle on the flask
+    const glintPhase = (state.time * 2.2 + (p.bobSeed || 0)) % 3.2;
+    if (glintPhase < 0.36) {
+      const gx = ix + (isLarge ? 7 : 5);
+      const gy = iy - (isLarge ? 26 : 20) - zOff;
+      ctx.fillStyle = isLarge ? '#fff2f4' : '#ffe6ea';
+      ctx.fillRect(gx - 1, gy - 4, 2, 8);
+      ctx.fillRect(gx - 4, gy - 1, 8, 2);
+    }
+
+    // Clean crisp floor tag
+    const labelText = isLarge ? 'FULL' : '+25';
+    ctx.font = '8px "SanctumPixel", monospace';
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#06030a';
-    ctx.fillText(labelText, ix + 2, iy - 34 + bob + 2);
-    ctx.fillStyle =
-      ownerRingColor || (isHealth && isFiniteLife && p.life < 2.6 ? '#ffe28a' : def.color);
-    ctx.fillText(labelText, ix, iy - 34 + bob);
+    ctx.fillStyle = '#09070b';
+    ctx.fillText(labelText, ix + 1, iy - drawSize + 9 - zOff + 1);
+    ctx.fillStyle = isLarge ? '#f4cc7a' : '#ff6b86';
+    ctx.fillText(labelText, ix, iy - drawSize + 9 - zOff);
     ctx.restore();
   }
 
@@ -12013,7 +12100,7 @@ import {
         ? Math.ceil(dashPipsRect.bottom)
         : Math.round(clamp(vh * 0.022, 6, 10) + clamp(vh * 0.085, 32, 42) + 8);
 
-    const splitX = Math.round(vw * 0.48);
+    const splitX = Math.round(vw * 0.58);
     const zoneTop = Math.max(utilClearBottom + 6, hudLeftBottom + 6, Math.round(clamp(vh * 0.14, 46, 64)));
     touchLayout.splitX = splitX;
     touchLayout.zoneTop = zoneTop;
@@ -12024,18 +12111,15 @@ import {
       ? Math.max(8, Math.round(parseFloat(getComputedStyle(ui.hud).paddingRight) || 8))
       : 8;
 
-    // Left floating joystick bounds (clamped toward bottom-left corner, clear of camera cutout)
-    const joySize = Math.round(clamp(vh * 0.295, 86, 116));
+    // Floating left joystick: can spawn ANYWHERE in the left 58% zone!
+    const joySize = Math.round(clamp(vh * 0.29, 92, 120));
     const joyHalf = joySize * 0.5;
-    const joyMinX = Math.round(joyHalf + Math.max(8, hudPadX));
-    const joyMaxX = Math.max(
-      joyMinX,
-      Math.round(Math.min(splitX - joyHalf - 6, joyMinX + Math.min(160, vw * 0.20)))
-    );
-    const joyMinY = Math.max(Math.round(zoneTop + joyHalf + 8), Math.round(vh * 0.36));
-    const joyMaxY = Math.max(joyMinY, Math.round(vh - joyHalf - 10));
-    const joyHomeX = clamp(Math.round(Math.max(joyHalf + hudPadX + 6, sideGutter * 0.52)), joyMinX, joyMaxX);
-    const joyHomeY = clamp(Math.round(vh - joyHalf - clamp(vh * 0.085, 18, 40)), joyMinY, joyMaxY);
+    const joyMinX = Math.round(joyHalf + 6);
+    const joyMaxX = Math.max(joyMinX, Math.round(splitX - joyHalf - 4));
+    const joyMinY = Math.round(zoneTop + joyHalf + 6);
+    const joyMaxY = Math.max(joyMinY, Math.round(vh - joyHalf - 6));
+    const joyHomeX = clamp(Math.round(Math.max(joyHalf + hudPadX + 14, vw * 0.14)), joyMinX, joyMaxX);
+    const joyHomeY = clamp(Math.round(vh - joyHalf - clamp(vh * 0.08, 16, 36)), joyMinY, joyMaxY);
 
     touchLayout.joySize = joySize;
     touchLayout.joyHalf = joyHalf;
@@ -12046,10 +12130,10 @@ import {
     touchLayout.joyHomeX = joyHomeX;
     touchLayout.joyHomeY = joyHomeY;
 
-    // Right static spacious thumb-arc action cluster (fixed ergonomic position matching live playtesting)
-    const slashSize = Math.round(clamp(vh * 0.20, 66, 84));
-    const secSize = Math.round(clamp(vh * 0.16, 52, 66));
-    const gap = Math.round(clamp(vh * 0.044, 14, 20));
+    // Right thumb-arc action cluster: substantially larger (76-88px primary, 72-80px secondary)
+    const slashSize = Math.round(clamp(vh * 0.225, 76, 88));
+    const secSize = Math.round(clamp(vh * 0.195, 72, 80));
+    const gap = Math.round(clamp(vh * 0.042, 14, 22));
     const slashR = slashSize * 0.5;
     const secR = secSize * 0.5;
     const arcDist = slashR + secR + gap;
@@ -12144,9 +12228,17 @@ import {
 
   function resize() {
     const vp = getViewportMetrics();
-    canvas.width = vp.width;
-    canvas.height = vp.height;
-    state.viewScale = computeViewScale(vp.width, vp.height);
+    const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+    state.dpr = dpr;
+    state.cssWidth = vp.width;
+    state.cssHeight = vp.height;
+    const backW = Math.max(1, Math.round(vp.width * dpr));
+    const backH = Math.max(1, Math.round(vp.height * dpr));
+    canvas.width = backW;
+    canvas.height = backH;
+    canvas.style.width = `${vp.width}px`;
+    canvas.style.height = `${vp.height}px`;
+    state.viewScale = computeViewScale(backW, backH);
 
     const rootStyle = document.documentElement.style;
     rootStyle.setProperty('--vv-top', `${vp.offsetTop}px`);
@@ -12544,8 +12636,15 @@ import {
   );
 
   function getMaxJoyRadius() {
-    const baseW = touchLayout.joySize || ui.touchJoyBase.offsetWidth || 96;
-    return Math.max(26, Math.round(baseW * 0.32));
+    const baseW = touchLayout.joySize || ui.touchJoyBase.offsetWidth || 100;
+    return Math.max(36, Math.round(baseW * 0.42));
+  }
+  function triggerHaptic(ms = 12) {
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(ms);
+      }
+    } catch {}
   }
 
   // Left Floating Pixel Thumbstick (freely appears where pressed, clamped toward bottom-left corner, soft drag-leash)
@@ -12574,7 +12673,7 @@ import {
     (e) => {
       e.preventDefault();
       const maxJoyR = getMaxJoyRadius();
-      const leashR = maxJoyR * 1.35;
+      const leashR = maxJoyR * 1.15;
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];
         if (t.identifier === input.joyId) {
@@ -12602,7 +12701,7 @@ import {
           ui.touchJoyKnob.style.transform = `translate(${kx}px, ${ky}px)`;
 
           const norm = clamped / maxJoyR;
-          if (norm < 0.12) {
+          if (norm < 0.15) {
             input.joyDX = 0;
             input.joyDY = 0;
             input.joyMag = 0;
@@ -12644,8 +12743,8 @@ import {
   ui.touchJoyZone.addEventListener('touchcancel', endJoyTouch);
 
   // Right Static Thumb-Arc Action Cluster (fixed ergonomic position with generous forgiving hit slop)
-  const ACTION_SEC_SLOP = 18;
-  const ACTION_SLASH_SLOP = 22;
+  const ACTION_SEC_SLOP = 24;
+  const ACTION_SLASH_SLOP = 26;
 
   ui.touchActionZone.addEventListener(
     'touchstart',
@@ -12674,6 +12773,7 @@ import {
           if (input.parryTouchId === null) {
             input.parryTouchId = t.identifier;
             ui.touchParry.classList.add('pressed');
+            triggerHaptic(14);
             if (state.mode === 'playing' && !state.coopMenuOpen) {
               input.shieldPressQueued = 0.2;
             }
@@ -12682,6 +12782,7 @@ import {
           if (input.dashTouchId === null) {
             input.dashTouchId = t.identifier;
             ui.touchDash.classList.add('pressed');
+            triggerHaptic(10);
             if (state.mode === 'playing' && !state.coopMenuOpen) {
               input.dashQueued = 0.24;
             }
@@ -12689,6 +12790,7 @@ import {
         } else if (dSlash <= slashHitR) {
           if (input.slashTouchId === null) {
             input.slashTouchId = t.identifier;
+            triggerHaptic(10);
             input.slashOriginX = tx;
             input.slashOriginY = ty;
             input.slashDragAngle = null;
@@ -12713,16 +12815,86 @@ import {
     'touchmove',
     (e) => {
       e.preventDefault();
+      const slashX = touchLayout.actX;
+      const slashY = touchLayout.actY;
+      const dashX = slashX + touchLayout.dashOffX;
+      const dashY = slashY + touchLayout.dashOffY;
+      const parryX = slashX + touchLayout.parryOffX;
+      const parryY = slashY + touchLayout.parryOffY;
+      const secHitR = touchLayout.secR + ACTION_SEC_SLOP;
+      const slashHitR = touchLayout.slashR + ACTION_SLASH_SLOP;
+
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];
+        const tx = t.clientX;
+        const ty = t.clientY;
         if (t.identifier === input.slashTouchId) {
-          const dx = t.clientX - input.slashOriginX;
-          const dy = t.clientY - input.slashOriginY;
+          const dx = tx - input.slashOriginX;
+          const dy = ty - input.slashOriginY;
           if (Math.hypot(dx, dy) > 16) {
             input.slashDragAngle = Math.atan2(dy, dx);
           }
+        } else if (t.identifier === input.dashTouchId) {
+          // Slide from Dash onto Slash or Parry
+          const dSlash = Math.hypot(tx - slashX, ty - slashY);
+          const dParry = Math.hypot(tx - parryX, ty - parryY);
+          const dDash = Math.hypot(tx - dashX, ty - dashY);
+          if (dDash > secHitR && dSlash <= slashHitR && input.slashTouchId === null) {
+            input.dashTouchId = null;
+            ui.touchDash.classList.remove('pressed');
+            input.slashTouchId = t.identifier;
+            input.slashOriginX = tx;
+            input.slashOriginY = ty;
+            ui.touchSlash.classList.add('pressed');
+            triggerHaptic(10);
+            if (state.mode === 'playing' && !state.coopMenuOpen) {
+              input.slashQueued = 0.24;
+              input.freshSlashQueued = 0.24;
+              input.slashHoldTime = 0;
+              input.iaijutsuArmed = true;
+            }
+          } else if (dDash > secHitR && dParry <= secHitR && input.parryTouchId === null) {
+            input.dashTouchId = null;
+            ui.touchDash.classList.remove('pressed');
+            input.parryTouchId = t.identifier;
+            ui.touchParry.classList.add('pressed');
+            triggerHaptic(14);
+            if (state.mode === 'playing' && !state.coopMenuOpen) {
+              input.shieldPressQueued = 0.2;
+            }
+          }
+        } else if (t.identifier === input.parryTouchId) {
+          // Slide from Parry onto Slash or Dash
+          const dSlash = Math.hypot(tx - slashX, ty - slashY);
+          const dDash = Math.hypot(tx - dashX, ty - dashY);
+          const dParry = Math.hypot(tx - parryX, ty - parryY);
+          if (dParry > secHitR && dSlash <= slashHitR && input.slashTouchId === null) {
+            input.parryTouchId = null;
+            ui.touchParry.classList.remove('pressed');
+            input.slashTouchId = t.identifier;
+            input.slashOriginX = tx;
+            input.slashOriginY = ty;
+            ui.touchSlash.classList.add('pressed');
+            triggerHaptic(10);
+            if (state.mode === 'playing' && !state.coopMenuOpen) {
+              input.slashQueued = 0.24;
+              input.freshSlashQueued = 0.24;
+              input.slashHoldTime = 0;
+              input.iaijutsuArmed = true;
+            }
+          } else if (dParry > secHitR && dDash <= secHitR && input.dashTouchId === null) {
+            input.parryTouchId = null;
+            ui.touchParry.classList.remove('pressed');
+            input.dashTouchId = t.identifier;
+            ui.touchDash.classList.add('pressed');
+            triggerHaptic(10);
+            if (state.mode === 'playing' && !state.coopMenuOpen) {
+              input.dashQueued = 0.24;
+            }
+          }
         }
       }
+      syncActionClusterActive();
     },
     { passive: false }
   );
@@ -12754,6 +12926,10 @@ import {
   };
   ui.touchActionZone.addEventListener('touchend', endActionTouch);
   ui.touchActionZone.addEventListener('touchcancel', endActionTouch);
+  window.addEventListener('touchend', endActionTouch, { passive: true });
+  window.addEventListener('touchcancel', endActionTouch, { passive: true });
+  window.addEventListener('touchend', endJoyTouch, { passive: true });
+  window.addEventListener('touchcancel', endJoyTouch, { passive: true });
 
   function isFullscreenActive() {
     return Boolean(
@@ -12932,8 +13108,31 @@ import {
   ui.btnStart.addEventListener('mouseleave', () => titleGate?.setHover(false));
   ui.btnStart.addEventListener('focus', () => titleGate?.setHover(true));
   ui.btnStart.addEventListener('blur', () => titleGate?.setHover(false));
-  ui.gateCanvas?.addEventListener('pointerdown', () => {
-    if (state.mode === 'entering') skipPlayTransition();
+  function canStartFromTitleTap(target) {
+    if (state.mode !== 'title' || !atlas.loaded) return false;
+    if (ui.settingsScreen && !ui.settingsScreen.classList.contains('hidden')) return false;
+    if (ui.leaderboardScreen && !ui.leaderboardScreen.classList.contains('hidden')) return false;
+    if (ui.lobbyScreen && !ui.lobbyScreen.classList.contains('hidden')) return false;
+    if (target && target.closest && target.closest('button, a, input, [role="button"], .title-top-icons, .title-links-row')) {
+      return false;
+    }
+    return true;
+  }
+  ui.titleScreen?.addEventListener('pointerup', (e) => {
+    if (e.button && e.button !== 0) return;
+    if (canStartFromTitleTap(e.target)) {
+      e.preventDefault();
+      beginPlayTransition();
+    }
+  });
+  ui.gateCanvas?.addEventListener('pointerup', (e) => {
+    if (e.button && e.button !== 0) return;
+    if (state.mode === 'entering') {
+      skipPlayTransition();
+    } else if (canStartFromTitleTap(e.target)) {
+      e.preventDefault();
+      beginPlayTransition();
+    }
   });
 
   // Settings modal handlers
@@ -13386,7 +13585,8 @@ import {
     const vv = window.visualViewport;
     const vwNow = Math.max(1, Math.round((vv && vv.width) || window.innerWidth || 1));
     const vhNow = Math.max(1, Math.round((vv && vv.height) || window.innerHeight || 1));
-    if (canvas.width !== vwNow || canvas.height !== vhNow) {
+    const dprNow = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+    if (canvas.width !== Math.round(vwNow * dprNow) || canvas.height !== Math.round(vhNow * dprNow)) {
       resize();
     }
 

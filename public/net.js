@@ -7,8 +7,10 @@
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const ROOM_CODE_REGEX = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$/;
 
-export const NET_SYNC_HZ = 25;
-export const NET_SYNC_INTERVAL_MS = 40;
+export const NET_SYNC_HZ = 20;
+export const NET_SYNC_INTERVAL_MS = 50;
+export const WORLD_SNAPSHOT_HZ = 15;
+export const WORLD_SNAPSHOT_INTERVAL_MS = 66;
 
 export const REVIVE_RING_RADIUS = 52;
 export const REVIVE_SOLO_SECONDS = 2.0;
@@ -300,7 +302,9 @@ export function applyRemotePeerState(targetPl, incomingState, isAuthoritativeVit
     targetPl.maxShieldEndurance = incomingState.maxShieldEndurance;
   }
   if (typeof incomingState.shieldPowerWindow === 'number') {
-    targetPl.shieldPowerWindow = incomingState.shieldPowerWindow;
+    targetPl.shieldPowerWindow = targetPl.shieldActive ? incomingState.shieldPowerWindow : 0;
+  } else if (!targetPl.shieldActive) {
+    targetPl.shieldPowerWindow = 0;
   }
   if (typeof incomingState.shieldLockoutTimer === 'number') {
     targetPl.shieldLockoutTimer = incomingState.shieldLockoutTimer;
@@ -351,7 +355,9 @@ export function interpolateRemotePeer(pl, dt) {
   if (pl.hurtFlash > 0) pl.hurtFlash = Math.max(0, pl.hurtFlash - dt);
   if (pl.shieldHitFlash > 0) pl.shieldHitFlash = Math.max(0, pl.shieldHitFlash - dt);
   if (pl.iframes > 0) pl.iframes = Math.max(0, pl.iframes - dt);
-  if (pl.shieldPowerWindow > 0) pl.shieldPowerWindow = Math.max(0, pl.shieldPowerWindow - dt);
+  if (pl.parryDeflectGrace > 0) pl.parryDeflectGrace = Math.max(0, pl.parryDeflectGrace - dt);
+  if (!pl.shieldActive) pl.shieldPowerWindow = 0;
+  else if (pl.shieldPowerWindow > 0) pl.shieldPowerWindow = Math.max(0, pl.shieldPowerWindow - dt);
   if (pl.shieldLockoutTimer > 0) pl.shieldLockoutTimer = Math.max(0, pl.shieldLockoutTimer - dt);
 
   if (pl.attackState === 'iaijutsu_charge') {
@@ -498,15 +504,10 @@ export function serializeWorldSnapshot(state) {
       id: p.id,
       itemId: p.itemId,
       x: Math.round(p.x),
-      y: Math.round(p.y),
-      life: Number.isFinite(p.life) ? round2(p.life) : null,
-      maxLife: Number.isFinite(p.maxLife) ? Number(p.maxLife) : null
+      y: Math.round(p.y)
     };
-    if (p.persistent) pk.persistent = true;
+    if ((p.z || 0) > 0.5) pk.z = round1(p.z);
     if (p.grace > 0) pk.grace = round2(p.grace);
-    if (p.ownerSlot !== null && p.ownerSlot !== undefined) pk.ownerSlot = p.ownerSlot;
-    if (p.ownerId) pk.ownerId = p.ownerId;
-    if (p.ownerColor) pk.ownerColor = p.ownerColor;
     outPickups.push(pk);
   }
 
@@ -990,6 +991,7 @@ export class CoopNetClient {
     this.outPlayerSeq = 0;
     this.outWorldSeq = 0;
     this.syncAccumMs = 0;
+    this.worldSyncAccumMs = 0;
 
     this.ws = null;
     this._pingTimer = null;
@@ -1471,33 +1473,41 @@ export class CoopNetClient {
       return false;
     }
 
-    this.syncAccumMs += dt * 1000;
-    if (this.syncAccumMs < NET_SYNC_INTERVAL_MS) {
-      return false;
-    }
-
-    this.syncAccumMs = Math.min(
-      this.syncAccumMs - NET_SYNC_INTERVAL_MS,
-      NET_SYNC_INTERVAL_MS * 0.5
-    );
-
-    if (localPlayer) {
-      this._send({
-        type: 'player_state',
-        seq: ++this.outPlayerSeq,
-        state: serializeLocalPlayerState(localPlayer)
-      });
+    let sent = false;
+    const dtMs = dt * 1000;
+    this.syncAccumMs += dtMs;
+    if (this.syncAccumMs >= NET_SYNC_INTERVAL_MS) {
+      this.syncAccumMs = Math.min(
+        this.syncAccumMs - NET_SYNC_INTERVAL_MS,
+        NET_SYNC_INTERVAL_MS * 0.5
+      );
+      if (localPlayer) {
+        this._send({
+          type: 'player_state',
+          seq: ++this.outPlayerSeq,
+          state: serializeLocalPlayerState(localPlayer)
+        });
+        sent = true;
+      }
     }
 
     if (this.isHost && worldState) {
-      this._send({
-        type: 'world_snapshot',
-        seq: ++this.outWorldSeq,
-        snapshot: serializeWorldSnapshot(worldState)
-      });
+      this.worldSyncAccumMs = (this.worldSyncAccumMs || 0) + dtMs;
+      if (this.worldSyncAccumMs >= WORLD_SNAPSHOT_INTERVAL_MS) {
+        this.worldSyncAccumMs = Math.min(
+          this.worldSyncAccumMs - WORLD_SNAPSHOT_INTERVAL_MS,
+          WORLD_SNAPSHOT_INTERVAL_MS * 0.5
+        );
+        this._send({
+          type: 'world_snapshot',
+          seq: ++this.outWorldSeq,
+          snapshot: serializeWorldSnapshot(worldState)
+        });
+        sent = true;
+      }
     }
 
-    return true;
+    return sent;
   }
 
   _handleMessage(msg) {
