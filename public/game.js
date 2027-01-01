@@ -4812,6 +4812,7 @@ import {
         const hp = Math.max(1, Math.round(Number(msg.hp) || 40));
         if (typeof msg.maxHp === 'number' && msg.maxHp > 0) target.maxHp = msg.maxHp;
         target._revivedAt = performance.now();
+        if (target === player && (net.active || state.players.length > 1)) state.youTagTimer = 2.2;
         target.downed = false;
         target.hp = hp;
         target.hpTrail = hp;
@@ -10787,25 +10788,106 @@ import {
     ctx.restore();
   }
 
+  // Small pixel skull marking a downed player's overhead tag.
+  const IDENTITY_DOWNED_SKULL = [
+    '.#####.',
+    '#######',
+    '#..#..#',
+    '#..#..#',
+    '###.###',
+    '.##.##.',
+    '.##.##.'
+  ];
+  const identityTagOffsets = new Map();
+  let identityLastFrameAt = 0;
+
+  function identityRectsOverlap(a, b, pad = 0) {
+    return a.l < b.r + pad && a.r > b.l - pad && a.t < b.b + pad && a.b > b.t - pad;
+  }
+
+  function findIdentityTagOffset(marker, obstacles, pad) {
+    const r = marker.rect;
+    const shifted = (dx, dy) => ({ l: r.l + dx, r: r.r + dx, t: r.t + dy, b: r.b + dy });
+    const onScreen = r.r > 0 && r.l < identityCanvas.width && r.b > 0 && r.t < identityCanvas.height;
+    const fits = (dx, dy, p) => {
+      const s = shifted(dx, dy);
+      if (obstacles.some((o) => identityRectsOverlap(s, o, p))) return false;
+      if (onScreen && (dx !== 0 || dy !== 0)) {
+        if (s.l < Math.min(0, r.l) || s.r > Math.max(identityCanvas.width, r.r)) return false;
+        if (s.t < Math.min(0, r.t) || s.b > Math.max(identityCanvas.height, r.b)) return false;
+      }
+      return true;
+    };
+    if (fits(0, 0, pad)) return { dx: 0, dy: 0 };
+
+    const xs = [0];
+    const ys = [0];
+    for (const o of obstacles) {
+      ys.push(Math.floor(o.t - pad - r.b), Math.ceil(o.b + pad - r.t));
+      xs.push(Math.floor(o.l - pad - r.r), Math.ceil(o.r + pad - r.l));
+    }
+    // Stack upward so tags stay above the characters. Near the top edge, shift sideways.
+    const candidates = [];
+    for (const dy of ys) {
+      if (dy < 0) candidates.push({ dx: 0, dy });
+    }
+    for (const dx of xs) {
+      if (dx !== 0) candidates.push({ dx, dy: 0 });
+    }
+    for (const dx of xs) {
+      if (dx === 0) continue;
+      for (const dy of ys) {
+        if (dy < 0) candidates.push({ dx, dy });
+      }
+    }
+    for (const dy of ys) {
+      if (dy > 0) candidates.push({ dx: 0, dy });
+    }
+    const cost = (c) => {
+      if (c.dx === 0 && c.dy < 0) return -c.dy;
+      if (c.dy === 0) return 10000 + Math.abs(c.dx);
+      if (c.dy < 0) return 20000 + Math.abs(c.dx) + Math.abs(c.dy);
+      return 30000 + c.dy;
+    };
+    candidates.sort((a, b) => cost(a) - cost(b));
+    for (const c of candidates) {
+      if (fits(c.dx, c.dy, pad)) return c;
+    }
+    for (const c of candidates) {
+      if (fits(c.dx, c.dy, 0)) return c;
+    }
+    return { dx: 0, dy: 0 };
+  }
+
   // Screen-space (device pixel) co-op identity markers, hidden in solo play.
   function drawCoopIdentityMarkers() {
     const prev = ctx;
     ctx = getIdentityOverlayCtx();
     if (state.mode !== 'playing' || !(net.active || state.players.length > 1)) {
+      if (state.mode === 'title' || state.mode === 'entering' || !net.active) identityTagOffsets.clear();
       ctx = prev;
       return;
     }
     const m = getCoopMarkerMetrics();
     const u = m.u;
+    const now = performance.now();
+    const elapsed = identityLastFrameAt ? Math.min(0.1, Math.max(0, (now - identityLastFrameAt) / 1000)) : 0;
+    identityLastFrameAt = now;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = false;
+
+    const markers = [];
     for (let i = 0; i < state.players.length; i++) {
       const pl = state.players[i];
-      if (!pl || pl.connected === false || pl.downed || pl.hp <= 0) continue;
+      if (!pl || pl.connected === false) continue;
       const slot = ((Math.trunc(Number(pl.slot) || 0) % 4) + 4) % 4;
+      const downed = Boolean(pl.downed || pl.hp <= 0);
       const palColor = pl.paletteColor || getPaletteForSlot(slot).color;
-      if (pl === player) {
+      const color = downed ? '#a39ba3' : palColor;
+      const isSelf = pl === player;
+
+      if (isSelf && !downed) {
         // Foot ring: stepped pixel ellipse in the slot colour with a dark outline.
         const foot = worldToScreen(pl.x, pl.y + 8);
         const fx = Math.round(foot.x);
@@ -10827,35 +10909,174 @@ import {
           }
         }
         ctx.restore();
+      }
 
-        // Chevron above the head, bobbing, slot colour with dark outline.
+      let text = '';
+      let alpha = 1;
+      let fontPx = m.fontPx;
+      let x = 0;
+      let baseline = 0;
+      let chevronY = 0;
+      if (isSelf) {
         const head = worldToScreen(pl.x, pl.y - 46);
-        const bob = Math.round(Math.sin(state.time * 4.5) * u);
-        const cx = Math.round(head.x);
-        const cy = Math.round(head.y) + bob - u * 7;
+        const bob = downed ? 0 : Math.round(Math.sin(state.time * 4.5) * u);
+        x = Math.round(head.x);
+        chevronY = Math.round(head.y) + bob - u * 7;
+        baseline = chevronY - u * 3;
+        if (downed) {
+          text = 'YOU';
+          alpha = 0.9;
+        } else if ((state.youTagTimer || 0) > 0) {
+          text = 'YOU';
+          alpha = clamp(state.youTagTimer / 0.45, 0, 1);
+        }
+      } else {
+        const callsign = pl.callsign || pl.name || '';
+        text = callsign && callsign !== 'WANDERER' ? callsign : ('P' + (slot + 1));
+        const head = worldToScreen(pl.x, pl.y - 52);
+        x = Math.round(head.x);
+        baseline = Math.round(head.y);
+        // Teammate tag: one font-pixel smaller than your own, and dimmer.
+        const minFont = Math.max(8, Math.round((8 * m.dpr) / 8) * 8);
+        fontPx = Math.max(minFont, m.fontPx - 8);
+        alpha = 0.78;
+      }
+
+      const unit = fontPx / 8;
+      const outline = Math.max(1, Math.round(unit));
+      let textX = x;
+      let skullX = 0;
+      let skullY = 0;
+      let rect = null;
+      if (text) {
+        ctx.font = fontPx + 'px "SanctumPixel", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'alphabetic';
+        const tm = ctx.measureText(text);
+        const half = tm.width / 2;
+        const ascent = tm.actualBoundingBoxAscent > 0 ? tm.actualBoundingBoxAscent : fontPx;
+        const descent = tm.actualBoundingBoxDescent > 0 ? tm.actualBoundingBoxDescent : 0;
+        textX = x;
+        skullX = 0;
+        if (downed) {
+          // Skull and tag form one centred group.
+          const skullSpan = Math.round(9 * unit);
+          textX = Math.round(x + skullSpan / 2);
+          skullX = Math.round(x - (tm.width + skullSpan) / 2);
+          skullY = Math.round(baseline - ascent);
+        }
+        rect = {
+          l: textX - Math.max(half, tm.actualBoundingBoxLeft || 0) - outline,
+          r: textX + Math.max(half, tm.actualBoundingBoxRight || 0) + outline + 1,
+          t: baseline - ascent - outline,
+          b: baseline + descent + outline + 1
+        };
+        if (downed) {
+          rect.l = Math.min(rect.l, skullX - outline);
+          rect.t = Math.min(rect.t, skullY - outline);
+          rect.b = Math.max(rect.b, skullY + Math.round(7 * unit) + outline);
+        }
+      }
+      if (isSelf) {
+        // Include the chevron's full bob so its movement doesn't make stacked tags jitter.
+        const baseChev = Math.round(worldToScreen(pl.x, pl.y - 46).y) - u * 7;
+        const bobRange = downed ? 0 : u;
+        const c = {
+          l: x - u * 5,
+          r: x + u * 5,
+          t: baseChev - u - bobRange,
+          b: baseChev + u * 8 + bobRange
+        };
+        if (rect) {
+          rect.l = Math.min(rect.l, c.l);
+          rect.r = Math.max(rect.r, c.r);
+          rect.t = Math.min(rect.t, baseChev - u * 3 - fontPx - outline - bobRange, c.t);
+          rect.b = Math.max(rect.b, c.b);
+        } else {
+          rect = c;
+        }
+      }
+      markers.push({ pl, slot, isSelf, downed, color, text, alpha, fontPx, unit, outline, x, textX, baseline, chevronY, skullX, skullY, rect });
+    }
+
+    // Local player keeps its position; teammate tags stack above or shift aside, in stable slot order.
+    markers.sort((a, b) => (a.isSelf === b.isSelf ? a.slot - b.slot : a.isSelf ? -1 : 1));
+    for (const pl of identityTagOffsets.keys()) {
+      if (!markers.some((mk) => mk.pl === pl)) identityTagOffsets.delete(pl);
+    }
+    const pad = Math.max(1, Math.round(2 * m.dpr));
+    const placed = [];
+    const blend = userSettings.reduceMotion ? 1 : 1 - Math.exp(-elapsed * 18);
+    const moveRect = (r, dx, dy) => ({ l: r.l + dx, r: r.r + dx, t: r.t + dy, b: r.b + dy });
+
+    for (const mk of markers) {
+      const saved = identityTagOffsets.get(mk.pl);
+      // A little extra clearance before returning home prevents flicker at the edge.
+      const wasDisplaced = saved && (saved.target.dx !== 0 || saved.target.dy !== 0);
+      const target = mk.isSelf
+        ? { dx: 0, dy: 0 }
+        : findIdentityTagOffset(mk, placed, wasDisplaced ? Math.ceil(pad * 1.5) : pad);
+      placed.push(moveRect(mk.rect, target.dx, target.dy));
+
+      let cur;
+      if (!saved || mk.isSelf) {
+        cur = { dx: target.dx, dy: target.dy };
+      } else {
+        cur = {
+          dx: saved.dx + (target.dx - saved.dx) * blend,
+          dy: saved.dy + (target.dy - saved.dy) * blend
+        };
+      }
+      if (Math.abs(cur.dx - target.dx) < 0.5) cur.dx = target.dx;
+      if (Math.abs(cur.dy - target.dy) < 0.5) cur.dy = target.dy;
+      identityTagOffsets.set(mk.pl, { dx: cur.dx, dy: cur.dy, target });
+      mk.dx = Math.round(cur.dx);
+      mk.dy = Math.round(cur.dy);
+    }
+
+    for (const mk of markers) {
+      const dx = mk.dx;
+      const dy = mk.dy;
+      if (mk.isSelf) {
+        // Chevron above the head, bobbing, slot colour with dark outline.
+        const cx = mk.x + dx;
+        const cy = mk.chevronY + dy;
+        ctx.save();
+        ctx.globalAlpha = mk.downed ? 0.8 : 1;
         ctx.fillStyle = '#09070b';
         ctx.fillRect(cx - u * 5, cy - u, u * 10, u * 3);
         ctx.fillRect(cx - u * 4, cy + u * 2, u * 8, u * 2);
         ctx.fillRect(cx - u * 3, cy + u * 4, u * 6, u * 2);
         ctx.fillRect(cx - u * 2, cy + u * 6, u * 4, u * 2);
-        ctx.fillStyle = palColor;
+        ctx.fillStyle = mk.color;
         ctx.fillRect(cx - u * 4, cy, u * 8, u * 2);
         ctx.fillRect(cx - u * 3, cy + u * 2, u * 6, u * 2);
         ctx.fillRect(cx - u * 2, cy + u * 4, u * 4, u * 2);
         ctx.fillRect(cx - u, cy + u * 6, u * 2, u);
-
-        if ((state.youTagTimer || 0) > 0) {
-          const fadeA = clamp(state.youTagTimer / 0.45, 0, 1);
-          drawPixelTextOutlined('YOU', cx, cy - u * 3, m.fontPx, palColor, fadeA);
+        ctx.restore();
+      }
+      if (mk.text) {
+        drawPixelTextOutlined(mk.text, mk.textX + dx, mk.baseline + dy, mk.fontPx, mk.color, mk.alpha);
+      }
+      if (mk.downed) {
+        ctx.save();
+        ctx.globalAlpha = mk.alpha;
+        for (let pass = 0; pass < 2; pass++) {
+          ctx.fillStyle = pass === 0 ? '#09070b' : mk.color;
+          const o = pass === 0 ? mk.outline : 0;
+          for (let row = 0; row < IDENTITY_DOWNED_SKULL.length; row++) {
+            const line = IDENTITY_DOWNED_SKULL[row];
+            for (let col = 0; col < line.length; col++) {
+              if (line[col] !== '#') continue;
+              const x0 = mk.skullX + dx + Math.round(col * mk.unit);
+              const y0 = mk.skullY + dy + Math.round(row * mk.unit);
+              const x1 = mk.skullX + dx + Math.round((col + 1) * mk.unit);
+              const y1 = mk.skullY + dy + Math.round((row + 1) * mk.unit);
+              ctx.fillRect(x0 - o, y0 - o, x1 - x0 + o * 2, y1 - y0 + o * 2);
+            }
+          }
         }
-      } else {
-        const callsign = pl.callsign || pl.name || '';
-        const mateLabel = callsign && callsign !== 'WANDERER' ? callsign : ('P' + (slot + 1));
-        const head = worldToScreen(pl.x, pl.y - 52);
-        // Teammate tag: one font-pixel smaller than your own, and dimmer.
-        const minFont = Math.max(8, Math.round((8 * m.dpr) / 8) * 8);
-        const mateFont = Math.max(minFont, m.fontPx - 8);
-        drawPixelTextOutlined(mateLabel, Math.round(head.x), Math.round(head.y), mateFont, palColor, 0.78);
+        ctx.restore();
       }
     }
     ctx.restore();
@@ -11928,19 +12149,6 @@ import {
       const downedSpr = atlas.getPlayerSprite(slot, 'player_downed', downedIdx, pl.hurtFlash > 0);
       drawAnchoredSprite(downedSpr, ix, iy + 8, 2, pl.facing || 1, 0.96);
 
-      if (showCoopIdentity) {
-        ctx.save();
-        ctx.font = '10px "SanctumPixel", monospace';
-        ctx.textAlign = 'center';
-
-        ctx.fillStyle = '#06030a';
-        ctx.fillText(callsign, ix + 1, iy - 57);
-        ctx.fillText(callsign, ix + 2, iy - 56);
-        ctx.fillStyle = palColor;
-        ctx.fillText(callsign, ix, iy - 58);
-
-        ctx.restore();
-      }
 
       // Minimal pixel revive progress bar tucked below the downed body (away from name-tag area)
       if (revProg > 0) {
