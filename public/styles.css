@@ -5713,3 +5713,121 @@ body.reduce-motion .title-tap-prompt {
     flex-wrap: nowrap !important;
   }
 }
+
+/* ============================================================================
+ * FOLLOW-UPS: PIXEL-BRACKET TITLE OPTIONS, CRISP CO-OP IDENTITY, CO-OP ENTRY
+ * ============================================================================ */
+
+/* 1. Title options as pixel corner-bracket controls: no filled plate, no full border.
+ *    The 48px box stays as the tap target; only the four stepped corners are drawn. */
+.title-links .title-link-btn {
+  position: relative;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  color: #d8ced2 !important;
+  text-shadow: 2px 2px 0 #050308, -1px -1px 0 #050308, 1px -1px 0 #050308, -1px 1px 0 #050308;
+  transition: transform 0.06s steps(2), color 0.08s steps(2);
+}
+.title-links .title-link-btn::before,
+.title-links .title-link-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-repeat: no-repeat;
+}
+/* Outer stepped corner brackets (2px thick, 12px arms, 2px step) */
+.title-links .title-link-btn::before {
+  --bk: #9a9098;
+  background-image:
+    linear-gradient(var(--bk), var(--bk)), linear-gradient(var(--bk), var(--bk)),
+    linear-gradient(var(--bk), var(--bk)), linear-gradient(var(--bk), var(--bk)),
+    linear-gradient(var(--bk), var(--bk)), linear-gradient(var(--bk), var(--bk)),
+    linear-gradient(var(--bk), var(--bk)), linear-gradient(var(--bk), var(--bk)),
+    linear-gradient(var(--bk), var(--bk)), linear-gradient(var(--bk), var(--bk)),
+    linear-gradient(var(--bk), var(--bk)), linear-gradient(var(--bk), var(--bk));
+  background-size:
+    12px 2px, 2px 12px, 12px 2px, 2px 12px,
+    12px 2px, 2px 12px, 12px 2px, 2px 12px,
+    2px 2px, 2px 2px, 2px 2px, 2px 2px;
+  background-position:
+    2px 0, 0 2px, calc(100% - 2px) 0, 100% 2px,
+    2px 100%, 0 calc(100% - 2px), calc(100% - 2px) 100%, 100% calc(100% - 2px),
+    0 0, 100% 0, 0 100%, 100% 100%;
+}
+/* Inner 1px shadow step under each bracket, so it reads as carved into the stone */
+.title-links .title-link-btn::after {
+  --bs: #050308;
+  background-image:
+    linear-gradient(var(--bs), var(--bs)), linear-gradient(var(--bs), var(--bs)),
+    linear-gradient(var(--bs), var(--bs)), linear-gradient(var(--bs), var(--bs)),
+    linear-gradient(var(--bs), var(--bs)), linear-gradient(var(--bs), var(--bs)),
+    linear-gradient(var(--bs), var(--bs)), linear-gradient(var(--bs), var(--bs));
+  background-size:
+    12px 2px, 2px 12px, 12px 2px, 2px 12px,
+    12px 2px, 2px 12px, 12px 2px, 2px 12px;
+  background-position:
+    4px 2px, 2px 4px, calc(100% - 4px) 2px, calc(100% - 2px) 4px,
+    4px calc(100% - 2px), 2px calc(100% - 4px), calc(100% - 4px) calc(100% - 2px), calc(100% - 2px) calc(100% - 4px);
+  z-index: -1;
+}
+.title-links .title-link-btn.title-link-blood {
+  color: #ff6b86 !important;
+}
+.title-links .title-link-btn.title-link-blood::before {
+  --bk: #b3243f;
+}
+.title-links .title-link-btn:hover,
+.title-links .title-link-btn:focus-visible {
+  background: rgba(240, 228, 222, 0.05) !important;
+  color: #ffffff !important;
+  outline: none;
+}
+.title-links .title-link-btn:hover::before,
+.title-links .title-link-btn:focus-visible::before {
+  --bk: #f0e4de;
+}
+.title-links .title-link-btn.title-link-blood:hover::before,
+.title-links .title-link-btn.title-link-blood:focus-visible::before {
+  --bk: #ff4f6d;
+}
+.title-links .title-link-btn:focus-visible {
+  background: rgba(240, 228, 222, 0.08) !important;
+}
+/* Pressed: brackets snap inward + turn crimson, faint crimson wash, label sinks 2px */
+.title-links .title-link-btn:active {
+  transform: none !important;
+  background: rgba(242, 32, 56, 0.16) !important;
+  color: #ffffff !important;
+  box-shadow: none !important;
+}
+.title-links .title-link-btn:active::before {
+  --bk: #ff4f6d;
+  inset: 3px;
+}
+.title-links .title-link-btn:active::after {
+  inset: 3px;
+}
+.title-links .title-link-btn:active > * {
+  transform: translateY(2px);
+}
+
+/* 3a. Audit #12: JOIN must read as selected once the code field is open.
+ *     Later .modal-screen .px-btn rules use !important, so the old .is-active rule never showed. */
+.modal-screen .lobby-entry-actions #btn-join-toggle.is-active {
+  color: var(--cyan-hi) !important;
+  background: rgba(92, 225, 255, 0.14) !important;
+  border-bottom: 2px solid var(--cyan) !important;
+  box-shadow: inset 3px 0 0 var(--cyan), inset -3px 0 0 var(--cyan) !important;
+}
+.modal-screen .lobby-entry-actions #btn-join-toggle.is-active::before {
+  content: "\25BE  ";
+  color: var(--cyan);
+}
+
+/* 3b. Audit #12: the title gate must not show through behind the co-op lobby panel. */
+#lobby-screen.modal-screen {
+  background: #09070b !important;
+}
+

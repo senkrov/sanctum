@@ -10543,9 +10543,141 @@ import {
     }
   }
 
+  // Co-op identity marker scale, in device pixels.
+  // SanctumPixel is an 8px-grid font, so the em size is snapped to a multiple of 8 device px
+  // (each font pixel = an integer number of device pixels) to stay crisp at every DPR.
+  // Dedicated 2D overlay above the WebGL post-FX canvas (which hides #game-canvas),
+  // so co-op identity markers render at native device resolution and stay crisp.
+  let identityCanvas = null;
+  let identityCtx = null;
+  function getIdentityOverlayCtx() {
+    if (!identityCanvas) {
+      identityCanvas = document.createElement('canvas');
+      identityCanvas.id = 'identity-canvas';
+      identityCanvas.setAttribute('aria-hidden', 'true');
+      identityCanvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3;image-rendering:pixelated;';
+      canvas.parentElement.insertBefore(identityCanvas, canvas.nextSibling);
+      identityCtx = identityCanvas.getContext('2d');
+    }
+    if (identityCanvas.width !== canvas.width || identityCanvas.height !== canvas.height) {
+      identityCanvas.width = canvas.width;
+      identityCanvas.height = canvas.height;
+    }
+    identityCtx.setTransform(1, 0, 0, 1, 0, 0);
+    identityCtx.clearRect(0, 0, identityCanvas.width, identityCanvas.height);
+    return identityCtx;
+  }
+
+  function getCoopMarkerMetrics() {
+    const dpr = state.dpr || 1;
+    const vp = getFairViewportScreenRect();
+    const uiScale = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ui-scale')) || 1;
+    // viewScale is device px per world px; normalise by DPR so it describes on-screen zoom.
+    const zoom = vp.viewScale / dpr;
+    const cssPx = Math.max(8, 8 * uiScale * Math.max(1, zoom));
+    const fontPx = Math.max(8, Math.round((cssPx * dpr) / 8) * 8);
+    return { dpr, vp, fontPx, u: fontPx / 8, uiScale, zoom };
+  }
+
+  function drawPixelTextOutlined(text, x, y, fontPx, color, alpha) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = fontPx + 'px "SanctumPixel", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    const o = Math.max(1, Math.round(fontPx / 8));
+    ctx.fillStyle = '#09070b';
+    ctx.fillText(text, x - o, y);
+    ctx.fillText(text, x + o, y);
+    ctx.fillText(text, x, y - o);
+    ctx.fillText(text, x, y + o);
+    ctx.fillText(text, x - o, y + o);
+    ctx.fillText(text, x + o, y + o);
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
+    ctx.restore();
+  }
+
+  // Screen-space (device pixel) co-op identity markers, hidden in solo play.
+  function drawCoopIdentityMarkers() {
+    const prev = ctx;
+    ctx = getIdentityOverlayCtx();
+    if (state.mode !== 'playing' || !(net.active || state.players.length > 1)) {
+      ctx = prev;
+      return;
+    }
+    const m = getCoopMarkerMetrics();
+    const u = m.u;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    for (let i = 0; i < state.players.length; i++) {
+      const pl = state.players[i];
+      if (!pl || pl.connected === false || pl.downed || pl.hp <= 0) continue;
+      const slot = ((Math.trunc(Number(pl.slot) || 0) % 4) + 4) % 4;
+      const palColor = pl.paletteColor || getPaletteForSlot(slot).color;
+      if (pl === player) {
+        // Foot ring: stepped pixel ellipse in the slot colour with a dark outline.
+        const foot = worldToScreen(pl.x, pl.y + 8);
+        const fx = Math.round(foot.x);
+        const fy = Math.round(foot.y);
+        const rx = Math.max(u * 6, Math.round(20 * (state.viewScale || 1)));
+        const ry = Math.max(u * 2, Math.round(rx * 0.42));
+        const t = Math.max(1, Math.round(u * 0.75));
+        ctx.save();
+        ctx.globalAlpha = 0.85;
+        for (let pass = 0; pass < 2; pass++) {
+          ctx.fillStyle = pass === 0 ? '#09070b' : palColor;
+          const grow = pass === 0 ? t : 0;
+          const sz = pass === 0 ? t * 2 : t;
+          for (let k = 0; k < 32; k++) {
+            const a = (k / 32) * TAU;
+            const px = Math.round(fx + Math.cos(a) * (rx + grow));
+            const py = Math.round(fy + Math.sin(a) * (ry + grow));
+            ctx.fillRect(px - Math.floor(sz / 2), py - Math.floor(sz / 2), sz, sz);
+          }
+        }
+        ctx.restore();
+
+        // Chevron above the head, bobbing, slot colour with dark outline.
+        const head = worldToScreen(pl.x, pl.y - 46);
+        const bob = Math.round(Math.sin(state.time * 4.5) * u);
+        const cx = Math.round(head.x);
+        const cy = Math.round(head.y) + bob - u * 7;
+        ctx.fillStyle = '#09070b';
+        ctx.fillRect(cx - u * 5, cy - u, u * 10, u * 3);
+        ctx.fillRect(cx - u * 4, cy + u * 2, u * 8, u * 2);
+        ctx.fillRect(cx - u * 3, cy + u * 4, u * 6, u * 2);
+        ctx.fillRect(cx - u * 2, cy + u * 6, u * 4, u * 2);
+        ctx.fillStyle = palColor;
+        ctx.fillRect(cx - u * 4, cy, u * 8, u * 2);
+        ctx.fillRect(cx - u * 3, cy + u * 2, u * 6, u * 2);
+        ctx.fillRect(cx - u * 2, cy + u * 4, u * 4, u * 2);
+        ctx.fillRect(cx - u, cy + u * 6, u * 2, u);
+
+        if ((state.youTagTimer || 0) > 0) {
+          const fadeA = clamp(state.youTagTimer / 0.45, 0, 1);
+          drawPixelTextOutlined('YOU', cx, cy - u * 3, m.fontPx, palColor, fadeA);
+        }
+      } else {
+        const callsign = pl.callsign || pl.name || '';
+        const mateLabel = callsign && callsign !== 'WANDERER' ? callsign : ('P' + (slot + 1));
+        const head = worldToScreen(pl.x, pl.y - 52);
+        // Teammate tag: one font-pixel smaller than your own, and dimmer.
+        const minFont = Math.max(8, Math.round((8 * m.dpr) / 8) * 8);
+        const mateFont = Math.max(minFont, m.fontPx - 8);
+        drawPixelTextOutlined(mateLabel, Math.round(head.x), Math.round(head.y), mateFont, palColor, 0.78);
+      }
+    }
+    ctx.restore();
+    ctx = prev;
+  }
+
   function drawOffscreenTeammateArrows() {
     if (state.mode !== 'playing') return;
     if (!(net.active || state.players.length > 1)) return;
+    const prevCtx = ctx;
+    ctx = identityCtx || screenCtx2d;
     const vp = getFairViewportScreenRect();
     const dpr = state.dpr || 1;
     const pad = Math.round(24 * dpr);
@@ -10583,7 +10715,7 @@ import {
       ctx.fillRect(u * 2, -u, u * 2, u * 2);
       ctx.restore();
       const tag = pl.callsign && pl.callsign !== 'WANDERER' ? pl.callsign.slice(0, 6) : ('P' + (slot + 1));
-      ctx.font = Math.round(9 * dpr) + 'px "SanctumPixel", monospace';
+      ctx.font = getCoopMarkerMetrics().fontPx + 'px "SanctumPixel", monospace';
       ctx.textAlign = 'center';
       const lx = clamp(ex, minX + 18 * dpr, maxX - 18 * dpr);
       const ly = ey + (dy > 0 ? -10 * dpr : 16 * dpr);
@@ -10593,6 +10725,7 @@ import {
       ctx.fillText(tag, lx, ly);
     }
     ctx.restore();
+    ctx = prevCtx;
   }
 
   function renderArena() {
@@ -11910,57 +12043,7 @@ import {
       ctx.restore();
     }
 
-    // Co-op Player Identity Markers (hidden in solo play so zero solo clutter!)
-    if (showCoopIdentity && !pl.downed && pl.hp > 0) {
-      ctx.save();
-      if (pl === player) {
-        ctx.strokeStyle = palColor;
-        ctx.globalAlpha = 0.72;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.ellipse(ix, iy + 8, 19, 8.5, 0, 0, TAU);
-        ctx.stroke();
-
-        const bob = Math.round(Math.sin(state.time * 4.5) * 1.5);
-        const cy = iy - 52 + bob;
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = '#09070b';
-        ctx.fillRect(ix - 6, cy - 1, 12, 3);
-        ctx.fillRect(ix - 4, cy + 2, 8, 2);
-        ctx.fillRect(ix - 2, cy + 4, 4, 2);
-        ctx.fillStyle = palColor;
-        ctx.fillRect(ix - 5, cy, 10, 2);
-        ctx.fillRect(ix - 3, cy + 2, 6, 2);
-        ctx.fillRect(ix - 1, cy + 4, 2, 1);
-
-        if ((state.youTagTimer || 0) > 0) {
-          const fadeA = clamp(state.youTagTimer / 0.45, 0, 1);
-          ctx.globalAlpha = fadeA;
-          ctx.font = '9px "SanctumPixel", monospace';
-          ctx.textAlign = 'center';
-          const ty = cy - 5;
-          ctx.fillStyle = '#09070b';
-          ctx.fillText('YOU', ix - 1, ty);
-          ctx.fillText('YOU', ix + 1, ty);
-          ctx.fillText('YOU', ix, ty - 1);
-          ctx.fillText('YOU', ix, ty + 1);
-          ctx.fillStyle = palColor;
-          ctx.fillText('YOU', ix, ty);
-        }
-      } else {
-        const mateLabel = callsign && callsign !== 'WANDERER' ? callsign : ('P' + (slot + 1));
-        ctx.globalAlpha = 0.72;
-        ctx.font = '8px "SanctumPixel", monospace';
-        ctx.textAlign = 'center';
-        const ty = iy - 53;
-        ctx.fillStyle = '#09070b';
-        ctx.fillText(mateLabel, ix + 1, ty + 1);
-        ctx.fillText(mateLabel, ix - 1, ty);
-        ctx.fillStyle = palColor;
-        ctx.fillText(mateLabel, ix, ty);
-      }
-      ctx.restore();
-    }
+    // Co-op Player Identity Markers are drawn in device pixels by drawCoopIdentityMarkers().
   }
 
   function drawEnemy(e) {
@@ -13846,6 +13929,7 @@ import {
 
     updateSimulation(dt);
     renderArena();
+    drawCoopIdentityMarkers();
     drawOffscreenTeammateArrows();
     if (titleGate) {
       syncMusicState();
