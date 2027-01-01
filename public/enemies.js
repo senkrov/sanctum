@@ -2529,6 +2529,21 @@ export function evaluateEnemyDamageModifiers(
   let stuckAxePunish = false;
   let staggered = false;
 
+  // Invulnerable during brief Boss/Warden phase-transition roar
+  if ((enemy.phaseRoarTimer || 0) > 0) {
+    return {
+      finalDamage: 0,
+      multiplier: 0,
+      knockbackMult: 0,
+      deflected: true,
+      backstab: false,
+      tetheredDR: false,
+      stuckAxePunish: false,
+      staggered: false,
+      popupColor: '#f4cc7a'
+    };
+  }
+
   const isStaggered = enemy.aiState === 'stagger';
   const shieldArc = enemy.frontalShieldHalfArc || 0;
 
@@ -2600,6 +2615,12 @@ export function evaluateEnemyDamageModifiers(
   ) {
     stuckAxePunish = true;
     mult *= enemy.stuckAxeMult || 1.45;
+  }
+
+  // 3b. Boss/Warden Punish Window after big signature attacks (+25% bonus damage)
+  if (!deflected && !isStaggered && (enemy.punishTimer || 0) > 0) {
+    stuckAxePunish = true;
+    mult *= 1.25;
   }
 
   // 4. Stagger Bonus
@@ -3307,12 +3328,26 @@ function handleCommonStaggerAndRecover(director, enemy, dt, resumeState) {
     enemy.parryable = false;
     enemy.isBullCharging = false;
     director.releaseAttackToken(enemy);
+    // Open a learnable vulnerable Punish Window after big boss/warden signature attacks
+    if (
+      enemy.isBoss &&
+      !enemy._punishGrantedForRecover &&
+      BOSS_PUNISH_MOVES.has(enemy.lastMove || '')
+    ) {
+      enemy._punishGrantedForRecover = true;
+      const pDur = (enemy.phase || 1) >= 3 ? 0.85 : (enemy.phase || 1) === 2 ? 0.98 : 1.12;
+      enemy.punishTimer = Math.max(enemy.punishTimer || 0, pDur);
+      enemy.aiTimer = Math.max(enemy.aiTimer || 0, pDur);
+    }
     enemy.aiTimer -= dt;
     if (enemy.aiTimer <= 0) {
+      enemy._punishGrantedForRecover = false;
+      enemy.punishTimer = 0;
       enemy.aiState = resumeState;
     }
     return true;
   }
+  enemy._punishGrantedForRecover = false;
   return false;
 }
 
@@ -6332,6 +6367,126 @@ function isBossSafeForPhaseBurst(b) {
   );
 }
 
+/* ============================================================================
+ * BOSS & WARDEN LEARNABLE ROTATING PATTERN SCHEDULES (2–3 PHASES EACH)
+ *
+ * Major Bosses (Waves 10 / 20 / 30 / 40 / 50):
+ *   3 Phases: P1 (>66% HP) -> P2 (33%–66% HP, Roar + Arena Hazards) -> P3 (<33% HP, Roar + Hazards + Faster Tempo)
+ *   - boss_warden (W10):    P1: slam -> charge -> curtain
+ *                           P2: charge -> curtain -> slam -> cataclysm
+ *                           P3: curtain -> charge -> slam -> cataclysm
+ *   - boss_archon (W20):    P1: spiral -> fan -> rain
+ *                           P2: fan -> spiral -> rain -> judgment
+ *                           P3: spiral -> rain -> fan -> judgment
+ *   - boss_twinblade (W30): P1: xdash -> flurry -> lattice
+ *                           P2: flurry -> xdash -> lattice -> guillotine
+ *                           P3: xdash -> lattice -> flurry -> guillotine
+ *   - boss_reaper (W40):    P1: leap -> smash -> celestial
+ *                           P2: smash -> leap -> celestial -> execute
+ *                           P3: leap -> celestial -> smash -> execute
+ *   - boss_sovereign (W50): Fixed rotation through normalPool + eclipse_supernova / lunar_guillotine
+ *                           every 4th beat (P1) or 3rd beat (P2/P3) with escalating orbiting moons.
+ *
+ * Wardens (Waves 5 / 15 / 25 / 35 / 45):
+ *   2 Phases: P1 (>55% HP) -> P2 (<55% HP, Roar + Arena Hazard Ring)
+ *   - midboss_gatekeeper (W5):   P1: charge -> combo -> quake        | P2: quake -> charge -> combo
+ *   - midboss_prior (W15):       P1: rosary -> mortars -> benediction| P2: mortars -> rosary -> benediction
+ *   - midboss_sentinels (W25):   P1: pike -> scissor -> donut        | P2: scissor -> pike -> donut
+ *   - midboss_inquisitor (W35):  P1: arbalest -> stakes -> sweep     | P2: stakes -> arbalest -> sweep
+ *   - midboss_crimson_hand (W45):P1: trident -> cleave -> lash       | P2: lash -> trident -> cleave
+ *
+ * Punish Windows:
+ *   After big signature attacks (BOSS_PUNISH_MOVES), the boss pauses briefly (0.85–1.12s)
+ *   in a golden-marked vulnerable state taking +25% bonus damage to reward pattern mastery.
+ * ============================================================================ */
+const BOSS_PATTERNS = Object.freeze({
+  boss_warden: Object.freeze({
+    1: ['slam', 'charge', 'curtain'],
+    2: ['charge', 'curtain', 'slam', 'cataclysm'],
+    3: ['curtain', 'charge', 'slam', 'cataclysm']
+  }),
+  boss_archon: Object.freeze({
+    1: ['spiral', 'fan', 'rain'],
+    2: ['fan', 'spiral', 'rain', 'judgment'],
+    3: ['spiral', 'rain', 'fan', 'judgment']
+  }),
+  boss_twinblade: Object.freeze({
+    1: ['xdash', 'flurry', 'lattice'],
+    2: ['flurry', 'xdash', 'lattice', 'guillotine'],
+    3: ['xdash', 'lattice', 'flurry', 'guillotine']
+  }),
+  boss_reaper: Object.freeze({
+    1: ['leap', 'smash', 'celestial'],
+    2: ['smash', 'leap', 'celestial', 'execute'],
+    3: ['leap', 'celestial', 'smash', 'execute']
+  }),
+  midboss_gatekeeper: Object.freeze({
+    1: ['charge', 'combo', 'quake'],
+    2: ['quake', 'charge', 'combo']
+  }),
+  midboss_prior: Object.freeze({
+    1: ['rosary', 'mortars', 'benediction'],
+    2: ['mortars', 'rosary', 'benediction']
+  }),
+  midboss_sentinels: Object.freeze({
+    1: ['pike', 'scissor', 'donut'],
+    2: ['scissor', 'pike', 'donut']
+  }),
+  midboss_inquisitor: Object.freeze({
+    1: ['arbalest', 'stakes', 'sweep'],
+    2: ['stakes', 'arbalest', 'sweep']
+  }),
+  midboss_crimson_hand: Object.freeze({
+    1: ['trident', 'cleave', 'lash'],
+    2: ['lash', 'trident', 'cleave']
+  })
+});
+
+const BOSS_PUNISH_MOVES = new Set([
+  'slam',
+  'charge',
+  'cataclysm',
+  'judgment',
+  'guillotine',
+  'execute',
+  'leap',
+  'eclipse_supernova',
+  'lunar_guillotine',
+  'quake',
+  'benediction',
+  'donut',
+  'sweep',
+  'lash'
+]);
+
+function spawnPhaseTransitionHazards(nctx, b, phaseNum) {
+  const arena = nctx.arena || DEFAULT_ARENA;
+  const cx = arena.w * 0.5;
+  const cy = arena.h * 0.5;
+  const count = b.isMajorBoss ? (phaseNum >= 3 ? 3 : 2) : 2;
+  const nowTime = nctx.state.time || 0;
+  const baseAng = Math.atan2(b.y - cy, b.x - cx) + Math.PI * 0.25;
+  for (let k = 0; k < count; k++) {
+    const ang = baseAng + (k * TAU) / count;
+    const dist = b.isMajorBoss ? 245 : 200;
+    const hx = clamp(cx + Math.cos(ang) * dist, 150, arena.w - 150);
+    const hy = clamp(cy + Math.sin(ang) * dist, 140, arena.h - 140);
+    nctx.state.enemyArenaEffects.push({
+      kind: 'chain_scorch_ring',
+      ox: hx,
+      oy: hy,
+      innerR: 26,
+      outerR: 62,
+      damage: b.isMajorBoss ? 14 : 12,
+      life: b.isMajorBoss ? 13.0 : 10.0,
+      maxLife: b.isMajorBoss ? 13.0 : 10.0,
+      tickTimer: 0.75,
+      bornTime: nowTime,
+      owner: b
+    });
+  }
+}
+
 function triggerBossPhaseBurst(nctx, b, opts = {}) {
   if (!isBossSafeForPhaseBurst(b)) {
     b._deferredPhaseBurstOpts = opts;
@@ -6342,40 +6497,50 @@ function triggerBossPhaseBurst(nctx, b, opts = {}) {
   b.unblockableMove = false;
   b.parryable = false;
   b.isBullCharging = false;
+  b.steerVx = 0;
+  b.steerVy = 0;
+  b.punishTimer = 0;
+  b.pendingAttack = '';
+  b.patternStep = 0;
   if (b.aiState === 'stagger') {
     b.aiState = 'stalk';
     b.staggerTimer = 0;
     b.attackCooldown = Math.max(b.attackCooldown || 0, 0.5);
     director.releaseAttackToken(b);
   }
-  b.staggerImmuneTimer = Math.max(b.staggerImmuneTimer || 0, opts.staggerImmune ?? 1.5);
-  b.hurtFlash = Math.max(b.hurtFlash || 0, 0.14);
+  // Distinct brief invulnerable Phase-Transition Roar (1.15s) + arena hazard spawn
+  b.phaseRoarTimer = 1.15;
+  b.staggerImmuneTimer = Math.max(b.staggerImmuneTimer || 0, opts.staggerImmune ?? 1.8);
+  b.hurtFlash = Math.max(b.hurtFlash || 0, 0.16);
 
   for (const p of getLivingPlayers(nctx)) {
     const pd = Math.hypot(p.x - b.x, p.y - b.y);
-    if (pd < 135 && pd > 1) {
+    if (pd < 150 && pd > 1) {
       const pa = Math.atan2(p.y - b.y, p.x - b.x);
-      if (typeof p.vx === 'number') p.vx += Math.cos(pa) * 280;
-      if (typeof p.vy === 'number') p.vy += Math.sin(pa) * 280;
+      if (typeof p.vx === 'number') p.vx += Math.cos(pa) * 300;
+      if (typeof p.vy === 'number') p.vy += Math.sin(pa) * 300;
     }
   }
 
   const col = opts.color || '#e02443';
   nctx.sfx?.bloodSweep?.();
-  nctx.addShake(opts.shake ?? 5.5);
-  nctx.spawnPixels(b.x, b.y - 16, 16, col, 210);
+  nctx.addShake(opts.shake ?? 6.0);
+  nctx.spawnPixels(b.x, b.y - 16, 20, col, 220);
   nctx.state.shockwaves.push({
     x: b.x,
     y: b.y,
     r: 22,
     curR: 22,
-    maxR: opts.maxR || 205,
+    maxR: opts.maxR || 215,
     color: col,
     width: 3,
-    life: 0.40,
-    maxLife: 0.40,
+    life: 0.44,
+    maxLife: 0.44,
     friendly: true
   });
+
+  // Transform the arena with phase-transition hazard rings
+  spawnPhaseTransitionHazards(nctx, b, b.phase || 2);
 }
 
 function spawnCoopShockwave(
@@ -6437,8 +6602,36 @@ function isAnotherBossInOneShot(nctx, selfBoss) {
 
 function pickBossMove(b, normalMoves, oneShotMove = null, forceMove = null, nctx = null) {
   b.moveCounter = (b.moveCounter || 0) + 1;
+  const phase = b.phase || (b.enraged ? 2 : 1);
+  const patternMap = BOSS_PATTERNS[b.type];
+  const allowedSet = new Set(normalMoves);
+  if (oneShotMove) allowedSet.add(oneShotMove);
+
+  // Follow fixed learnable rotating pattern schedule when defined for this boss/warden
+  if (patternMap) {
+    const seq = patternMap[phase] || patternMap[2] || patternMap[1];
+    if (Array.isArray(seq) && seq.length > 0) {
+      if (forceMove && b.moveCounter === 1 && allowedSet.has(forceMove)) {
+        b.lastMove = forceMove;
+        return forceMove;
+      }
+      for (let attempt = 0; attempt < seq.length; attempt++) {
+        const idx = ((b.patternStep || 0) + attempt) % seq.length;
+        const candidate = seq[idx];
+        if (!allowedSet.has(candidate)) continue;
+        if (BOSS_ONESHOT_MOVES.has(candidate) && nctx && isAnotherBossInOneShot(nctx, b)) {
+          continue;
+        }
+        b.patternStep = (idx + 1) % seq.length;
+        b.lastMove = candidate;
+        return candidate;
+      }
+    }
+  }
+
+  // Fallback (e.g., boss_sovereign dynamic pools): deterministic fixed rotation instead of random
   if (oneShotMove) {
-    const cadence = b.enraged || (b.phase || 1) >= 2 ? 3 : 4;
+    const cadence = phase >= 2 ? 3 : 4;
     const dueNow = Boolean(b._oneShotDeferred || b.moveCounter % cadence === 0);
     if (dueNow && b.lastMove !== oneShotMove) {
       if (nctx && isAnotherBossInOneShot(nctx, b)) {
@@ -6454,9 +6647,9 @@ function pickBossMove(b, normalMoves, oneShotMove = null, forceMove = null, nctx
     b.lastMove = forceMove;
     return forceMove;
   }
-  const filtered = normalMoves.filter((m) => m !== b.lastMove);
-  const pool = filtered.length > 0 ? filtered : normalMoves;
-  const pick = pool[(b.moveCounter + Math.floor(rand(0, pool.length))) % pool.length];
+  const idx = (b.patternStep || 0) % normalMoves.length;
+  b.patternStep = (idx + 1) % normalMoves.length;
+  const pick = normalMoves[idx];
   b.lastMove = pick;
   return pick;
 }
@@ -10906,7 +11099,45 @@ export function updateEnemiesSystem(ctx, dt) {
         : 1.0;
     e.speed = baseEffSpeed * flinchDamp;
 
-    const handler = ARCHETYPE_HANDLERS[e.type];
+    if (e.punishTimer > 0) e.punishTimer = Math.max(0, e.punishTimer - dt);
+
+    // Unified 3-phase progression for Major Bosses (<=66% P2, <=33% P3) & 2-phase for Wardens (<=55% P2)
+    if (e.isMajorBoss && e.type !== 'boss_sovereign' && e.maxHp > 0) {
+      const hpFrac = e.hp / e.maxHp;
+      if ((e.phase || 1) < 2 && hpFrac <= 0.66) {
+        e.phase = 2;
+        e.enraged = true;
+        e.phaseSpeedMult = Math.max(e.phaseSpeedMult || 1, 1.08);
+        nctx.sfx?.bossPhaseChange?.();
+        triggerBossPhaseBurst(nctx, e, { color: '#e02443', maxR: 210, staggerImmune: 1.5, shake: 5.5 });
+      } else if ((e.phase || 1) < 3 && hpFrac <= 0.33) {
+        e.phase = 3;
+        e.enraged = true;
+        e.phaseSpeedMult = Math.max(e.phaseSpeedMult || 1, 1.18);
+        nctx.sfx?.bossPhaseChange?.();
+        triggerBossPhaseBurst(nctx, e, { color: '#c79bff', maxR: 245, staggerImmune: 1.6, shake: 6.2 });
+      }
+    } else if (e.isWarden && e.maxHp > 0) {
+      const hpFrac = e.hp / e.maxHp;
+      if ((e.phase || 1) < 2 && hpFrac <= 0.55) {
+        e.phase = 2;
+        e.enraged = true;
+        e.phaseSpeedMult = Math.max(e.phaseSpeedMult || 1, 1.1);
+        nctx.sfx?.bossPhaseChange?.();
+        triggerBossPhaseBurst(nctx, e, { color: '#ff9836', maxR: 190, staggerImmune: 1.3, shake: 5.0 });
+      }
+    }
+
+    // Hold boss during brief invulnerable phase-transition roar
+    if ((e.phaseRoarTimer || 0) > 0) {
+      e.phaseRoarTimer = Math.max(0, e.phaseRoarTimer - dt);
+      e.steerVx = 0;
+      e.steerVy = 0;
+      if (e.type === 'boss_sovereign') updateSovereignOrbitingMoons(e, dt);
+      continue;
+    }
+
+        const handler = ARCHETYPE_HANDLERS[e.type];
     if (handler) {
       if (typeof handler === 'function') {
         handler(nctx, e, dt, director);
