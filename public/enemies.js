@@ -3659,7 +3659,7 @@ const wraithArchetypeHandler = {
               vy: Math.sin(dang) * spd,
               angle: dang,
               curveRate: 0.34 * spinDir,
-              radius: 8,
+              radius: 9,
               damage: 20,
               life: 1.75,
               maxLife: 1.75
@@ -4981,7 +4981,7 @@ const acolyteArchetypeHandler = {
             vx: Math.cos(ang) * spd,
             vy: Math.sin(ang) * spd,
             angle: ang,
-            radius: 9,
+            radius: 10,
             damage: 20,
             life: isRicochet ? 3.5 : 3.1,
             maxLife: isRicochet ? 3.5 : 3.1
@@ -5251,7 +5251,7 @@ function fireCrossbowHeavyBolt(nctx, e, ox, oy, angle, isLeadLight = false) {
     vx: Math.cos(angle) * spd,
     vy: Math.sin(angle) * spd,
     angle,
-    radius: 8,
+    radius: 9,
     damage: isLeadLight ? 24 : 45,
     life: 1.9,
     maxLife: 1.9
@@ -5712,7 +5712,7 @@ const chanterArchetypeHandler = {
             vx: Math.cos(ang) * spd,
             vy: Math.sin(ang) * spd,
             angle: ang,
-            radius: 9,
+            radius: 10,
             damage: 20,
             life: isHoming ? 2.6 : 3.1,
             maxLife: isHoming ? 2.6 : 3.1
@@ -6477,7 +6477,7 @@ const bossWardenHandler = {
             vx: Math.cos(ang) * (isHeavySpoke ? 250 : 285),
             vy: Math.sin(ang) * (isHeavySpoke ? 250 : 285),
             angle: ang,
-            radius: isHeavySpoke ? 12 : 9,
+            radius: isHeavySpoke ? 13 : 10,
             damage: isHeavySpoke ? 45 : 25,
             life: 3.0,
             maxLife: 3.0
@@ -6790,7 +6790,7 @@ const bossArchonHandler = {
           const ang = b.curtainAngle + (k * TAU) / 4;
           nctx.state.projectiles.push({
             kind: 'orb',
-            subKind: 'hex_sigil',
+            subKind: 'boss_hex_sigil',
             tier: isAmberRing ? 'heavy' : 'standard',
             friendly: false,
             owner: b,
@@ -8772,7 +8772,7 @@ const midbossGatekeeperHandler = {
             vx: Math.cos(ang) * 255,
             vy: Math.sin(ang) * 255,
             angle: ang,
-            radius: 9,
+            radius: 10,
             damage: 22,
             life: isRic ? 3.0 : 2.6,
             maxLife: isRic ? 3.0 : 2.6
@@ -8984,7 +8984,7 @@ const midbossPriorHandler = {
           const isAmber = (k + b.boltTick) % 2 === 0;
           nctx.state.projectiles.push({
             kind: 'orb',
-            subKind: 'hex_sigil',
+            subKind: 'boss_hex_sigil',
             tier: isAmber ? 'heavy' : 'standard',
             friendly: false,
             owner: b,

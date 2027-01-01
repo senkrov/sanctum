@@ -650,6 +650,10 @@ export function serializeWorldSnapshot(state) {
     projOutIdx++;
     if (p.kind && p.kind !== 'orb') pr.kind = p.kind;
     if (p.subKind) pr.subKind = p.subKind;
+    else if ((!p.kind || p.kind === 'orb') && p.owner &&
+             (p.owner.isBoss || /^(boss_|midboss_)/.test(p.owner.type || ''))) {
+      pr.subKind = 'boss_orb';
+    }
     if (p.friendly) pr.friendly = true;
     if (p.deflected) pr.deflected = true;
     if ((p.friendly || p.deflected) && p.ownerSlot != null) pr.os = p.ownerSlot;

@@ -16,6 +16,7 @@ import {
   drawProjectileSprite,
   drawMortarSprite,
   drawPixelMortarTelegraph,
+  drawPixelEmberZone,
   triggerProjectileSpawnPuff,
   triggerProjectileImpact,
   updateAndDrawProjectileDecals,
@@ -11331,39 +11332,7 @@ import {
 
     // 2. Smoldering ember zones (crisp pixel perimeter + flickering coals)
     for (const hz of state.hazardZones) {
-      const a = clamp(hz.life / hz.maxLife, 0, 1);
-      const hx = Math.round(hz.x);
-      const hy = Math.round(hz.y);
-      const hr = Math.round(hz.r);
-      ctx.save();
-      ctx.globalAlpha = a;
-      ctx.fillStyle = 'rgba(184, 38, 18, 0.16)';
-      ctx.beginPath();
-      ctx.arc(hx, hy, hr, 0, TAU);
-      ctx.fill();
-      const pips = Math.max(12, Math.round(hr * 0.36));
-      for (let i = 0; i < pips; i++) {
-        if (i % 2 === 1) continue;
-        const ang = (i / pips) * TAU;
-        const px = Math.round(hx + Math.cos(ang) * hr);
-        const py = Math.round(hy + Math.sin(ang) * hr);
-        ctx.fillStyle = '#09070b';
-        ctx.fillRect(px - 2, py - 2, 4, 4);
-        ctx.fillStyle = '#e86830';
-        ctx.fillRect(px - 1, py - 1, 2, 2);
-      }
-      const flick = Math.floor(state.time * 8) % 2;
-      for (let k = 0; k < 5; k++) {
-        const ang = k * 1.28 + 0.4;
-        const dist = hr * (0.28 + (k % 3) * 0.22);
-        const ex = Math.round(hx + Math.cos(ang) * dist);
-        const ey = Math.round(hy + Math.sin(ang) * dist);
-        ctx.fillStyle = '#09070b';
-        ctx.fillRect(ex - 2, ey - 2, 5, 5);
-        ctx.fillStyle = (k + flick) % 2 === 0 ? '#ffd69c' : '#e86830';
-        ctx.fillRect(ex - 1, ey - 1, 3, 3);
-      }
-      ctx.restore();
+      drawPixelEmberZone(ctx, hz, state.time);
     }
 
     // 2b. Pulsing Ground Spawn Rifts (0.40s reinforcement portals)
@@ -11488,7 +11457,7 @@ import {
       for (const p of state.projectiles) drawProjectile(p);
       for (const m of state.mortars) {
         if (m.elapsed < 0) continue;
-        drawPixelShadow(m.x, m.y + 4, 8, 4);
+        drawPixelShadow(m.x, m.y + 4, 12, 6);
         drawMortarSprite(ctx, m, state.time);
       }
     }
