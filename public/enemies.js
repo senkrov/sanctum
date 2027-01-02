@@ -4,16 +4,150 @@
  * Zero-dependency ES Module (public/enemies.js)
  * ============================================================================ */
 
+import {
+  emitBulletRing,
+  emitSpiralStep,
+  emitAimedBurstPellet,
+  emitShotgunFan,
+  emitBulletWallWithGaps,
+  emitSlowBigOrbs,
+  emitBoomerangVolley,
+  emitSplittingOrb,
+  emitSineWaveFan,
+  resolveProjectileEffect,
+  isProjectileParryable,
+  isProjectileUnblockable,
+  stepProjectileMotion,
+  applyPlayerStatusEffect,
+  tickPlayerStatusEffects,
+  getProjectileSparkColor
+} from './projectiles.js';
+
 export const TAU = Math.PI * 2;
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const lerp = (a, b, t) => a + (b - a) * t;
-const rand = (a, b) => a + Math.random() * (b - a);
+
+// Deterministic Mulberry32 PRNG when seeded via seedEnemyRng(ctxOrState, seed)
+let activeSimRngHolder = null;
+export function hashSeedString(str, baseSeed = 0x811c9dc5) {
+  let h = (baseSeed >>> 0) || 0x811c9dc5;
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0) || 1;
+}
+
+function stepMulberry32(holder) {
+  let t = (holder._simRngState = (holder._simRngState + 0x6d2b79f5) | 0);
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+export function seedEnemyRng(ctxOrState, seed = 1337) {
+  const target =
+    ctxOrState && typeof ctxOrState === 'object'
+      ? ctxOrState.state && typeof ctxOrState.state === 'object'
+        ? ctxOrState.state
+        : ctxOrState
+      : null;
+  if (seed === null || seed === undefined || seed === false) {
+    if (target) {
+      delete target._simRngState;
+      delete target.rngSeed;
+    }
+    activeSimRngHolder = null;
+    return null;
+  }
+  const cleanSeed = (Math.trunc(Number(seed) || 1) >>> 0) || 0x9e3779b9;
+  if (target) {
+    target.rngSeed = cleanSeed;
+    target._simRngState = cleanSeed;
+    activeSimRngHolder = target;
+  } else {
+    activeSimRngHolder = { rngSeed: cleanSeed, _simRngState: cleanSeed };
+  }
+  return cleanSeed;
+}
+
+export function simRandom(stateOverride = null) {
+  const holder =
+    stateOverride && typeof stateOverride._simRngState === 'number'
+      ? stateOverride
+      : activeSimRngHolder && typeof activeSimRngHolder._simRngState === 'number'
+      ? activeSimRngHolder
+      : null;
+  return holder ? stepMulberry32(holder) : Math.random();
+}
+
+const rand = (a, b) => a + simRandom() * (b - a);
 const normAngle = (a) => {
   while (a > Math.PI) a -= TAU;
   while (a < -Math.PI) a += TAU;
   return a;
 };
+
+export const BOSS_PER_HIT_CAP_FRAC = 0.08;
+export const BOSS_INVULN_DURATION = 2.2;
+export const WARDEN_INVULN_DURATION = 1.25;
+export const BOSS_PARTY_HP_STEP = 0.65;
+
+export function computeBossPartyHpScale(partySize = 1) {
+  const p = clamp(Math.round(Number(partySize) || 1), 1, 4);
+  return 1 + (p - 1) * BOSS_PARTY_HP_STEP;
+}
+
+export const BOSS_PHASE_THRESHOLDS = Object.freeze({
+  boss_warden: Object.freeze([0.66, 0.33]),
+  boss_archon: Object.freeze([0.66, 0.33]),
+  boss_twinblade: Object.freeze([0.66, 0.33]),
+  boss_reaper: Object.freeze([0.66, 0.33]),
+  boss_sovereign: Object.freeze([0.75, 0.50, 0.25]),
+  midboss_gatekeeper: Object.freeze([0.50]),
+  midboss_prior: Object.freeze([0.50]),
+  midboss_inquisitor: Object.freeze([0.50]),
+  midboss_crimson_hand: Object.freeze([0.50])
+});
+
+export function getBossPhaseThresholds(type) {
+  return BOSS_PHASE_THRESHOLDS[type] || null;
+}
+
+export function computeBossThresholdHps(maxHp, type) {
+  const fracs = getBossPhaseThresholds(type);
+  if (!fracs || !(maxHp > 0)) return [];
+  return fracs.map((f) => Math.max(1, Math.round(maxHp * f)));
+}
+
+export function getBossPerHitCap(enemy) {
+  if (!enemy || !(enemy.maxHp > 0)) return Infinity;
+  if (!enemy.isMajorBoss) return Infinity;
+  return Math.max(1, Math.round(enemy.maxHp * BOSS_PER_HIT_CAP_FRAC));
+}
+
+export function isBossInvulnerable(enemy) {
+  if (!enemy) return false;
+  return Boolean(
+    enemy.invulnerable ||
+      (enemy.invulnTimer || 0) > 0 ||
+      (enemy.phaseRoarTimer || 0) > 0
+  );
+}
+
+export function getCurrentBossPhaseFloorHp(enemy) {
+  if (!enemy || !enemy.isBoss || !(enemy.maxHp > 0)) return 0;
+  const thresholds =
+    Array.isArray(enemy.phaseThresholdHps) && enemy.phaseThresholdHps.length > 0
+      ? enemy.phaseThresholdHps
+      : computeBossThresholdHps(enemy.maxHp, enemy.type);
+  if (!thresholds.length) return 0;
+  const curPhase = Math.max(1, Math.trunc(enemy.phase || 1));
+  const idx = curPhase - 1;
+  return idx >= 0 && idx < thresholds.length ? thresholds[idx] : 0;
+}
 
 // ----------------------------------------------------------------------------
 // 1. CANONICAL HOSTILE & SUSTAIN DROP REGISTRIES
@@ -440,7 +574,7 @@ export const ARCHETYPE_DEFS = Object.freeze({
     category: 'boss',
     tier: 'heavy',
     ring: 'mid',
-    baseHp: 720,
+    baseHp: 2350,
     speed: 154,
     radius: 28,
     weight: 10.0,
@@ -460,7 +594,7 @@ export const ARCHETYPE_DEFS = Object.freeze({
     category: 'boss',
     tier: 'heavy',
     ring: 'outer',
-    baseHp: 860,
+    baseHp: 2350,
     speed: 144,
     radius: 26,
     weight: 7.5,
@@ -479,8 +613,8 @@ export const ARCHETYPE_DEFS = Object.freeze({
     category: 'boss',
     tier: 'heavy',
     ring: 'inner',
-    baseHp: 960,
-    speed: 205,
+    baseHp: 2450,
+    speed: 202,
     radius: 26,
     weight: 6.5,
     initialState: 'stalk',
@@ -498,8 +632,8 @@ export const ARCHETYPE_DEFS = Object.freeze({
     category: 'boss',
     tier: 'heavy',
     ring: 'mid',
-    baseHp: 1140,
-    speed: 168,
+    baseHp: 2550,
+    speed: 164,
     radius: 30,
     weight: 9.5,
     initialState: 'stalk',
@@ -517,8 +651,8 @@ export const ARCHETYPE_DEFS = Object.freeze({
     category: 'boss',
     tier: 'heavy',
     ring: 'mid',
-    baseHp: 1360,
-    speed: 176,
+    baseHp: 2650,
+    speed: 172,
     radius: 32,
     weight: 10.5,
     initialState: 'stalk',
@@ -534,13 +668,13 @@ export const ARCHETYPE_DEFS = Object.freeze({
 // ----------------------------------------------------------------------------
 // 2. STRICT ARENA POPUP SANITIZER GUARD
 // ----------------------------------------------------------------------------
-export const ARENA_POPUP_REGEX = /^(-\d+|\+\d+ (?:MAX )?HP)$/;
+export const ARENA_POPUP_REGEX = /^(-\d+|\+\d+(?: (?:MAX )?HP)?)$/;
 
 export function assertValidArenaPopupText(text) {
   const str = String(text ?? '');
   if (!ARENA_POPUP_REGEX.test(str)) {
     throw new Error(
-      `Invalid arena floating popup "${str}": must match /^(-\\d+|\\+\\d+ (?:MAX )?HP)$/`
+      `Invalid arena floating popup "${str}": must match /^(-\\d+|\\+\\d+(?: (?:MAX )?HP)?)$/`
     );
   }
   return str;
@@ -613,7 +747,7 @@ function defaultSpawnPixels(state, x, y, count, color, speed = 150, angleCenter 
       y,
       vx: Math.cos(ang) * spd,
       vy: Math.sin(ang) * spd,
-      size: Math.random() < 0.35 ? 4 : 2,
+      size: simRandom(state) < 0.35 ? 4 : 2,
       color,
       life: rand(0.16, 0.32),
       maxLife: 0.32
@@ -623,15 +757,22 @@ function defaultSpawnPixels(state, x, y, count, color, speed = 150, angleCenter 
 
 export function normalizeCtx(rawCtx = {}) {
   if (rawCtx && rawCtx.__isNormalizedEnemyCtx) {
+    if (typeof rawCtx.state?._simRngState === 'number') {
+      activeSimRngHolder = rawCtx.state;
+    }
     return rawCtx;
   }
 
   const safeRaw = rawCtx && typeof rawCtx === 'object' ? rawCtx : {};
   const hasStateObj = Boolean(safeRaw.state && typeof safeRaw.state === 'object');
   const state = hasStateObj ? safeRaw.state : safeRaw;
+  if (typeof state._simRngState === 'number') {
+    activeSimRngHolder = state;
+  }
 
   if (!Array.isArray(state.players)) state.players = [];
   if (!Array.isArray(state.enemies)) state.enemies = [];
+  if (!Array.isArray(state.spawnRifts)) state.spawnRifts = [];
   if (!Array.isArray(state.pickups)) state.pickups = [];
   if (!Array.isArray(state.projectiles)) state.projectiles = [];
   if (!Array.isArray(state.mortars)) state.mortars = [];
@@ -641,6 +782,7 @@ export function normalizeCtx(rawCtx = {}) {
   if (!Array.isArray(state.slashArcs)) state.slashArcs = [];
   if (!Array.isArray(state.particles)) state.particles = [];
   if (!Array.isArray(state.floatingTexts)) state.floatingTexts = [];
+  if (!Array.isArray(state.immunePings)) state.immunePings = [];
   if (!Array.isArray(state.enemyArenaEffects)) state.enemyArenaEffects = [];
   if (!Array.isArray(state.miasmaWaves)) state.miasmaWaves = [];
   if (typeof state.time !== 'number') state.time = 0;
@@ -966,32 +1108,52 @@ export function applyDamageToPlayer(ctx, targetEnt, amount, srcX, srcY, opts = {
     targetEnt.shieldLockoutTimer = 4.0;
     nctx.sfx?.shieldBreak?.();
   } else if (canShield && targetEnt.shieldActive && (targetEnt.shieldEndurance || 0) > 0) {
-    const spillover = Math.max(0, dmg - targetEnt.shieldEndurance);
-    targetEnt.shieldEndurance = Math.max(0, targetEnt.shieldEndurance - dmg);
-    nctx.sfx?.shieldBlock?.(dmg >= 40);
-    if (targetEnt.shieldEndurance <= 0) {
+    if (targetEnt.shieldEndurance < dmg) {
+      // Guard break: shield shatters and the FULL hit lands!
       targetEnt.shieldActive = false;
+      targetEnt.shieldEndurance = 0;
       targetEnt.shieldLockoutTimer = 4.0;
       nctx.sfx?.shieldBreak?.();
-    }
-    if (spillover <= 0) {
+      hpDmg = dmg;
+    } else {
+      targetEnt.shieldEndurance = Math.max(0, targetEnt.shieldEndurance - dmg);
+      nctx.sfx?.shieldBlock?.(dmg >= 40);
+      if (targetEnt.shieldEndurance <= 0) {
+        targetEnt.shieldActive = false;
+        targetEnt.shieldLockoutTimer = 4.0;
+        targetEnt.iframes = Math.max(targetEnt.iframes || 0, 0.25);
+        nctx.sfx?.shieldBreak?.();
+      }
       return false;
     }
-    hpDmg = spillover;
   }
 
   if ((targetEnt.iframes || 0) > 0) return false;
 
   targetEnt.hp = Math.max(0, targetEnt.hp - hpDmg);
+  if (typeof targetEnt.damageTakenTotal === 'number') {
+    targetEnt.damageTakenTotal += hpDmg;
+  }
   targetEnt.iframes = 0.22;
   targetEnt.hurtFlash = 0.24;
+  if (opts?.effect === 'slow' || opts?.effect === 'poison') {
+    applyPlayerStatusEffect(targetEnt, opts.effect, opts);
+  }
   if (hpDmg > 0) {
+    const popCol =
+      opts?.unblockable
+        ? '#f7d884'
+        : opts?.effect === 'poison'
+        ? '#7ae858'
+        : opts?.effect === 'slow'
+        ? '#c79bff'
+        : '#ff4f6d';
     emitArenaPopup(
       nctx,
       targetEnt.x,
       targetEnt.y - 14,
       `-${hpDmg}`,
-      opts?.unblockable ? '#f0b8ff' : '#ff4f6d',
+      popCol,
       hpDmg >= 45 ? 14 : 12
     );
   }
@@ -1543,8 +1705,15 @@ export class SquadDirector {
   }
 
   getMaxTokens(ctx) {
-    const living = getLivingPlayers(ctx);
-    return 3.5 + Math.max(0, living.length - 1) * 1.25;
+    const nctx = normalizeCtx(ctx);
+    const living = getLivingPlayers(nctx);
+    const wave = Math.max(1, nctx.state.wave || 1);
+    let base;
+    if (wave <= 2) base = 2.2;
+    else if (wave <= 4) base = 2.6;
+    else if (wave <= 7) base = 3.1;
+    else base = Math.min(4.6, 3.1 + (wave - 7) * 0.12);
+    return base + Math.max(0, living.length - 1) * 1.15;
   }
 
   computeActiveTokens(ctx, excludeEnemy = null) {
@@ -2110,30 +2279,34 @@ export function collectSustainPickup(ctx, pickup, collectorPlayer) {
     collector.hp = collector.maxHp;
   }
 
-  const prevHp = collector.hp;
+  const prevHp = Math.max(0, collector.hp);
+  const maxHp = collector.maxHp;
   const fxX = pickup.x ?? collector.x;
   const fxY = (pickup.y ?? collector.y) - 8;
+  const isLarge = Boolean(def.healFull || def.id === 'large_potion');
+  const potValue = isLarge ? maxHp : Math.max(0, Number(def.healAmount) || 25);
+  const actualHeal = Math.max(0, Math.min(potValue, maxHp - prevHp));
+  const healed = Math.max(0, Math.round(actualHeal));
 
-  if (def.healFull || def.id === 'large_potion') {
-    collector.hp = collector.maxHp;
-    collector.hpTrail = Math.max(collector.hpTrail || 0, collector.hp);
-    const gained = Math.max(1, Math.round(collector.hp - prevHp));
+  collector.hp = Math.min(maxHp, prevHp + actualHeal);
+  collector.hpTrail = Math.max(collector.hpTrail || 0, collector.hp);
+  pickup.healedAmount = healed;
+
+  if (isLarge) {
     if (typeof nctx.sfx?.pickupVial === 'function') nctx.sfx.pickupVial();
     else nctx.sfx?.pickup?.(true);
     nctx.spawnPixels(fxX, fxY, 14, '#f4cc7a', 180);
-    nctx.spawnPixels(fxX, fxY, 10, '#ff4f6d', 155);
-    emitArenaPopup(nctx, collector.x, collector.y - 26, `+${gained} HP`, '#f4cc7a', 13);
-    return true;
+    nctx.spawnPixels(fxX, fxY, 10, '#62f088', 155);
+  } else {
+    if (typeof nctx.sfx?.pickupOrb === 'function') nctx.sfx.pickupOrb();
+    else nctx.sfx?.pickup?.(false);
+    nctx.spawnPixels(fxX, fxY, 10, '#62f088', 155);
   }
 
-  const healAmt = Math.max(1, Math.round(def.healAmount || 25));
-  collector.hp = Math.min(collector.maxHp, collector.hp + healAmt);
-  collector.hpTrail = Math.max(collector.hpTrail || 0, collector.hp);
-  const gained = Math.max(1, Math.round(collector.hp - prevHp));
-  if (typeof nctx.sfx?.pickupOrb === 'function') nctx.sfx.pickupOrb();
-  else nctx.sfx?.pickup?.(false);
-  nctx.spawnPixels(fxX, fxY, 10, '#ff4f6d', 155);
-  emitArenaPopup(nctx, collector.x, collector.y - 26, `+${gained} HP`, '#ff6b86', 12);
+  if (healed > 0) {
+    const isCoop = Array.isArray(nctx.state?.players) && nctx.state.players.length > 1;
+    emitArenaPopup(nctx, collector.x, collector.y - (isCoop ? 54 : 26), `+${healed}`, '#62f088', 16);
+  }
   return true;
 }
 
@@ -2227,7 +2400,9 @@ export function spawnEnemy(ctx, type, pos = { x: 720, y: 200 }, opts = {}) {
 
   const partyScale = safeOpts.partyHpApplied
     ? 1
-    : 1 + (partySize - 1) * (isBoss ? 0.65 : 0.15);
+    : isBoss
+    ? computeBossPartyHpScale(partySize)
+    : 1 + (partySize - 1) * 0.15;
   const eliteScale = isElite ? 1.35 : 1.0;
   const rawHpMult =
     safeOpts.hpMult !== undefined && safeOpts.hpMult !== null ? Number(safeOpts.hpMult) : 1;
@@ -2259,6 +2434,10 @@ export function spawnEnemy(ctx, type, pos = { x: 720, y: 200 }, opts = {}) {
   const spawnX = isSentinelAutoDuoAlpha ? pos.x - 52 : pos.x;
   const spawnY = pos.y;
 
+  const phaseThresholdFracs = getBossPhaseThresholds(canonicalType);
+  const phaseThresholdHps = computeBossThresholdHps(hp, canonicalType);
+  const maxPhases = phaseThresholdFracs ? phaseThresholdFracs.length + 1 : 1;
+
   const enemy = {
     id: `enemy_${++enemyIdCounter}`,
     type: canonicalType,
@@ -2271,6 +2450,8 @@ export function spawnEnemy(ctx, type, pos = { x: 720, y: 200 }, opts = {}) {
     isMajorBoss,
     isElite,
     bloodCrowned: isElite,
+    isBossMinion: Boolean(safeOpts.isBossMinion),
+    summonerBossId: safeOpts.summonerBossId || null,
     partySizeAtSpawn: partySize,
     tier: cfg.tier,
     surroundRing: cfg.ring,
@@ -2288,6 +2469,23 @@ export function spawnEnemy(ctx, type, pos = { x: 720, y: 200 }, opts = {}) {
     enraged: false,
     enrageSpeed: null,
     phase: 1,
+    maxPhases,
+    phaseThresholds: phaseThresholdFracs ? [...phaseThresholdFracs] : [],
+    phaseThresholdHps,
+    pendingPhase: 0,
+    invulnerable: false,
+    invulnTimer: 0,
+    invulnMaxTimer: isMajorBoss ? BOSS_INVULN_DURATION : WARDEN_INVULN_DURATION,
+    immuneFlashTimer: 0,
+    immuneHitAngle: 0,
+    _lastImmunePingAt: -99,
+    minionSummonCooldown: isMajorBoss ? 15.0 : 0,
+    minionWaveSeq: 0,
+    minionDropsSpawned: 0,
+    _patternSeed: hashSeedString(
+      `${canonicalType}:${partySize}:${nctx.state.rngSeed ?? 0}`,
+      nctx.state.rngSeed ?? 0x811c9dc5
+    ),
     phaseSpeedMult: 1.0,
     avenging: false,
     avengingSpeedMult: 1.0,
@@ -2372,10 +2570,16 @@ export function spawnEnemy(ctx, type, pos = { x: 720, y: 200 }, opts = {}) {
     blinkDestX: spawnX,
     blinkDestY: spawnY,
     staggerTimer: 0,
+    steerVx: 0,
+    steerVy: 0,
+    gaitPhase: rand(0, TAU),
+    phaseRoarTimer: 0,
+    punishTimer: 0,
+    patternStep: 0,
     staggerImmuneTimer: 0,
     hurtFlash: 0,
     animTime: isBoss ? 0 : rand(0, 5),
-    strafeSeed: Math.random() < 0.5 ? -1 : 1,
+    strafeSeed: simRandom() < 0.5 ? -1 : 1,
     crownSeed: rand(0, TAU),
     spriteGroup: cfg.spriteGroup,
     spriteTint: cfg.spriteTint,
@@ -2485,6 +2689,43 @@ export function isEnemyChanterTethered(ctx, enemy) {
   return false;
 }
 
+export function triggerBossImmuneFeedback(ctx, enemy, hitAngle = 0, opts = {}) {
+  if (!enemy) return;
+  const nctx = normalizeCtx(ctx);
+  const now = Number(nctx.state.time) || 0;
+  enemy.immuneFlashTimer = 0.18;
+  enemy.immuneHitAngle = Number(hitAngle) || 0;
+
+  const incomingAng =
+    opts && opts.attacker && typeof opts.attacker.x === 'number'
+      ? Math.atan2(opts.attacker.y - enemy.y, opts.attacker.x - enemy.x)
+      : normAngle((Number(hitAngle) || 0) + Math.PI);
+  const rimR = (enemy.radius || 28) + 12;
+  const sx = enemy.x + Math.cos(incomingAng) * rimR;
+  const sy = enemy.y - 8 + Math.sin(incomingAng) * (rimR * 0.78);
+  nctx.spawnPixels(sx, sy, 5, '#f8f4f4', 175, incomingAng, 0.72);
+  nctx.spawnPixels(sx, sy, 4, '#8a8086', 130, incomingAng, 0.52);
+
+  if (!Array.isArray(nctx.state.immunePings)) {
+    nctx.state.immunePings = [];
+  }
+  if (now - (enemy._lastImmunePingAt ?? -99) >= 0.22) {
+    enemy._lastImmunePingAt = now;
+    if (nctx.state.immunePings.length >= 10) {
+      nctx.state.immunePings.shift();
+    }
+    const jx = (((Math.round(now * 60) + (enemy.moveCounter || 0)) % 5) - 2) * 4;
+    nctx.state.immunePings.push({
+      x: Math.round(enemy.x + Math.cos(incomingAng) * 14 + jx),
+      y: Math.round(enemy.y - (enemy.radius || 28) - 48),
+      vy: -24,
+      life: 0.48,
+      maxLife: 0.48,
+      phase: enemy.pendingPhase || enemy.phase || 2
+    });
+  }
+}
+
 export function evaluateEnemyDamageModifiers(
   ctx,
   enemy,
@@ -2500,6 +2741,9 @@ export function evaluateEnemyDamageModifiers(
       multiplier: 0,
       knockbackMult: 0,
       deflected: false,
+      immune: false,
+      capped: false,
+      phaseClamped: false,
       backstab: false,
       tetheredDR: false,
       stuckAxePunish: false,
@@ -2515,6 +2759,27 @@ export function evaluateEnemyDamageModifiers(
   let tetheredDR = false;
   let stuckAxePunish = false;
   let staggered = false;
+
+  // Invulnerable during Boss/Warden phase-transition ward shield: 0 damage + gritty pixel immune feedback
+  if (isBossInvulnerable(enemy)) {
+    if (!safeOpts.dryRun) {
+      triggerBossImmuneFeedback(nctx, enemy, hitAngle, safeOpts);
+    }
+    return {
+      finalDamage: 0,
+      multiplier: 0,
+      knockbackMult: 0,
+      deflected: true,
+      immune: true,
+      capped: false,
+      phaseClamped: false,
+      backstab: false,
+      tetheredDR: false,
+      stuckAxePunish: false,
+      staggered: false,
+      popupColor: '#d0c8cc'
+    };
+  }
 
   const isStaggered = enemy.aiState === 'stagger';
   const shieldArc = enemy.frontalShieldHalfArc || 0;
@@ -2589,6 +2854,12 @@ export function evaluateEnemyDamageModifiers(
     mult *= enemy.stuckAxeMult || 1.45;
   }
 
+  // 3b. Boss/Warden Punish Window after big signature attacks (+25% bonus damage)
+  if (!deflected && !isStaggered && (enemy.punishTimer || 0) > 0) {
+    stuckAxePunish = true;
+    mult *= 1.25;
+  }
+
   // 4. Stagger Bonus
   if (!deflected && isStaggered) {
     staggered = true;
@@ -2610,10 +2881,37 @@ export function evaluateEnemyDamageModifiers(
     handler.onModifyDamage(nctx, enemy, modState, hitAngle, safeOpts);
   }
 
-  const finalDamage =
+  let finalDamage =
     modState.deflected || rawDamage <= 0
       ? 0
       : Math.max(1, Math.round(rawDamage * modState.mult));
+
+  let capped = false;
+  let phaseClamped = false;
+
+  if (finalDamage > 0 && enemy.isBoss) {
+    // 1. Per-hit damage cap (~8% of boss max HP) on Major Bosses
+    const hitCap = getBossPerHitCap(enemy);
+    if (finalDamage > hitCap) {
+      finalDamage = hitCap;
+      capped = true;
+    }
+
+    // 2. Hard Phase-Threshold Lock: discard any damage past the current phase threshold
+    //    until the invulnerable transition finishes and the next phase begins!
+    const phaseFloorHp = getCurrentBossPhaseFloorHp(enemy);
+    if (phaseFloorHp > 0 && enemy.hp >= phaseFloorHp && enemy.hp - finalDamage <= phaseFloorHp) {
+      const allowedToThreshold = Math.max(0, Math.round(enemy.hp - phaseFloorHp));
+      if (allowedToThreshold < finalDamage) {
+        phaseClamped = true;
+      }
+      finalDamage = allowedToThreshold;
+      if (finalDamage === 0 && !safeOpts.dryRun) {
+        checkAndTriggerBossPhaseTransition(nctx, enemy);
+        triggerBossImmuneFeedback(nctx, enemy, hitAngle, safeOpts);
+      }
+    }
+  }
 
   if (safeOpts.attacker) {
     getSquadDirector(nctx).recordThreat(
@@ -2623,7 +2921,7 @@ export function evaluateEnemyDamageModifiers(
     );
   }
 
-  const popupColor = modState.deflected
+  const popupColor = modState.deflected || finalDamage <= 0
     ? '#9aa8b8'
     : modState.backstab || modState.stuckAxePunish || modState.staggered
     ? '#f4cc7a'
@@ -2635,15 +2933,44 @@ export function evaluateEnemyDamageModifiers(
 
   return {
     finalDamage,
-    multiplier: modState.deflected ? 0 : modState.mult,
-    knockbackMult: modState.knockbackMult,
-    deflected: modState.deflected,
+    multiplier: modState.deflected || finalDamage <= 0 ? 0 : modState.mult,
+    knockbackMult: finalDamage <= 0 ? 0 : modState.knockbackMult,
+    deflected: modState.deflected || (enemy.isBoss && finalDamage <= 0),
+    immune: Boolean(enemy.isBoss && finalDamage <= 0 && !modState.deflected),
+    capped,
+    phaseClamped,
     backstab: modState.backstab,
     tetheredDR: modState.tetheredDR,
     stuckAxePunish: modState.stuckAxePunish,
     staggered: modState.staggered,
     popupColor
   };
+}
+
+function applyDirectEnemyHpLoss(nctx, enemy, rawLoss) {
+  if (!enemy || enemy.dead || rawLoss <= 0) return 0;
+  if (isBossInvulnerable(enemy)) {
+    triggerBossImmuneFeedback(nctx, enemy, 0, {});
+    return 0;
+  }
+  let loss = Math.max(1, Math.round(rawLoss));
+  if (enemy.isBoss) {
+    loss = Math.min(loss, getBossPerHitCap(enemy));
+    const phaseFloorHp = getCurrentBossPhaseFloorHp(enemy);
+    if (phaseFloorHp > 0 && enemy.hp > phaseFloorHp && enemy.hp - loss <= phaseFloorHp) {
+      loss = Math.max(0, Math.round(enemy.hp - phaseFloorHp));
+    }
+  }
+  if (loss <= 0) {
+    if (enemy.isBoss) checkAndTriggerBossPhaseTransition(nctx, enemy);
+    return 0;
+  }
+  enemy.hp -= loss;
+  enemy.hurtFlash = Math.max(enemy.hurtFlash || 0, 0.16);
+  if (enemy.isBoss) {
+    checkAndTriggerBossPhaseTransition(nctx, enemy);
+  }
+  return loss;
 }
 
 function shatterBloodTethers(nctx, sourceEnemy) {
@@ -2681,10 +3008,9 @@ function shatterBloodTethers(nctx, sourceEnemy) {
       nctx.spawnPixels(sx, sy, 3, s === 0.48 ? '#f4cc7a' : '#ff4f6d', 150);
     }
 
-    ally.hp -= 25;
-    ally.hurtFlash = 0.18;
+    const appliedLoss = applyDirectEnemyHpLoss(nctx, ally, 25);
 
-    if (!ally.isBoss || (ally.staggerImmuneTimer || 0) <= 0) {
+    if (!ally.isBoss || (!isBossInvulnerable(ally) && (ally.staggerImmuneTimer || 0) <= 0)) {
       ally.aiState = 'stagger';
       ally.staggerTimer = Math.max(ally.staggerTimer || 0, 1.1);
       ally.parryable = false;
@@ -2693,7 +3019,9 @@ function shatterBloodTethers(nctx, sourceEnemy) {
 
     nctx.spawnPixels(ally.x, ally.y - 10, 8, '#ff4f6d', 165);
     nctx.spawnPixels(ally.x, ally.y - 10, 4, '#f4cc7a', 145);
-    emitArenaPopup(nctx, ally.x, ally.y - (ally.radius || 16), '-25', '#ff4f6d', 12);
+    if (appliedLoss > 0) {
+      emitArenaPopup(nctx, ally.x, ally.y - (ally.radius || 16), `-${appliedLoss}`, '#ff4f6d', 12);
+    }
 
     if (ally.hp <= 0) {
       nctx.killEnemy(ally);
@@ -2742,7 +3070,8 @@ export function handleEnemyDeathEffects(ctx, enemy) {
       blastRadius: 68,
       playerDamage: 45,
       enemyDamage: 52,
-      droppedOnDeath: true
+      droppedOnDeath: true,
+      mortarKind: 'lit_bomb'
     });
   }
 
@@ -2809,6 +3138,28 @@ export function handleEnemyDeathEffects(ctx, enemy) {
   const isWarden =
     !isMajorBoss && (WARDEN_IDS.includes(enemy.type) || Boolean(enemy.isWarden));
 
+  if (isMajorBoss) {
+    // Banish any remaining boss-summoned minions & pending summon rifts belonging to this slain Major Boss
+    if (Array.isArray(nctx.state.spawnRifts) && nctx.state.spawnRifts.length > 0) {
+      nctx.state.spawnRifts = nctx.state.spawnRifts.filter(
+        (r) => !(r && r.spawnSpec && r.spawnSpec.summonerBossId === enemy.id)
+      );
+    }
+    for (const m of nctx.state.enemies) {
+      if (m && m !== enemy && !m.dead && m.isBossMinion && m.summonerBossId === enemy.id) {
+        m._noDropsOnBanish = true;
+        m.hp = 0;
+        m.dead = true;
+        director.releaseAttackToken(m);
+        nctx.spawnPixels(m.x, m.y - 8, 7, '#e02443', 145);
+      }
+    }
+  }
+
+  if (enemy._noDropsOnBanish) {
+    return;
+  }
+
   if (isMajorBoss && POTION_DROP_CONFIG.bossGuaranteedLarge) {
     const count = Math.max(1, activeParty.length || fallbackPartyCount);
     const spreadR = count > 1 ? 26 : 0;
@@ -2846,14 +3197,23 @@ export function handleEnemyDeathEffects(ctx, enemy) {
         );
       }
     }
+  } else if (enemy.isBossMinion) {
+    const summoner = enemy.summonerBossId
+      ? nctx.state.enemies.find((o) => o && o.id === enemy.summonerBossId)
+      : null;
+    const prevMinionDrops = summoner ? summoner.minionDropsSpawned || 0 : 0;
+    if (prevMinionDrops < 2 && simRandom() < 0.22) {
+      if (summoner) summoner.minionDropsSpawned = prevMinionDrops + 1;
+      spawnSustainPickup(nctx, 'small_potion', enemy.x, enemy.y);
+    }
   } else if (enemy.isElite) {
-    const roll = Math.random();
+    const roll = simRandom();
     if (roll < POTION_DROP_CONFIG.eliteLargeChance) {
       spawnSustainPickup(nctx, 'large_potion', enemy.x, enemy.y);
     } else if (roll < POTION_DROP_CONFIG.eliteLargeChance + POTION_DROP_CONFIG.eliteSmallChance) {
       spawnSustainPickup(nctx, 'small_potion', enemy.x, enemy.y);
     }
-  } else if (Math.random() < POTION_DROP_CONFIG.regularSmallChance) {
+  } else if (simRandom() < POTION_DROP_CONFIG.regularSmallChance) {
     spawnSustainPickup(nctx, 'small_potion', enemy.x, enemy.y);
   }
 }
@@ -2861,16 +3221,162 @@ export function handleEnemyDeathEffects(ctx, enemy) {
 // ----------------------------------------------------------------------------
 // 11. BASELINE CO-OP ARCHETYPE HANDLERS (OVERRIDABLE VIA registerArchetypeHandler)
 // ----------------------------------------------------------------------------
+// Per-archetype movement physics: acceleration, deceleration, mass (knockback & separation),
+// weighty knockback decay, and gait cadence (stride rhythm).
+const ARCHETYPE_PHYSICS = Object.freeze({
+  ghoul:               { accel: 760, decel: 920, mass: 0.72, kbDamp: 7.2,  gaitAmp: 0.14, gaitFreq: 10.5 },
+  acolyte:             { accel: 560, decel: 720, mass: 0.85, kbDamp: 7.8,  gaitAmp: 0.06, gaitFreq: 6.2 },
+  knight:              { accel: 480, decel: 660, mass: 1.45, kbDamp: 10.2, gaitAmp: 0.09, gaitFreq: 6.4 },
+  shieldbearer:        { accel: 380, decel: 580, mass: 1.95, kbDamp: 11.8, gaitAmp: 0.07, gaitFreq: 5.2 },
+  bomber:              { accel: 520, decel: 680, mass: 0.92, kbDamp: 8.2,  gaitAmp: 0.11, gaitFreq: 7.8 },
+  crossbow:            { accel: 540, decel: 700, mass: 0.90, kbDamp: 8.0,  gaitAmp: 0.07, gaitFreq: 6.8 },
+  wraith:              { accel: 820, decel: 620, mass: 0.78, kbDamp: 6.8,  gaitAmp: 0.04, gaitFreq: 4.5 },
+  flagellant:          { accel: 840, decel: 880, mass: 0.86, kbDamp: 7.5,  gaitAmp: 0.16, gaitFreq: 11.4 },
+  chanter:             { accel: 500, decel: 680, mass: 0.95, kbDamp: 8.4,  gaitAmp: 0.05, gaitFreq: 5.6 },
+  lancer:              { accel: 620, decel: 720, mass: 1.38, kbDamp: 9.8,  gaitAmp: 0.10, gaitFreq: 7.6 },
+  censer:              { accel: 440, decel: 620, mass: 1.30, kbDamp: 9.6,  gaitAmp: 0.08, gaitFreq: 5.8 },
+  executioner:         { accel: 330, decel: 540, mass: 2.15, kbDamp: 12.2, gaitAmp: 0.12, gaitFreq: 4.6 },
+  midboss_gatekeeper:  { accel: 440, decel: 620, mass: 3.4,  kbDamp: 13.0, gaitAmp: 0.08, gaitFreq: 5.4 },
+  midboss_prior:       { accel: 480, decel: 640, mass: 3.0,  kbDamp: 12.5, gaitAmp: 0.05, gaitFreq: 5.0 },
+  midboss_sentinels:   { accel: 560, decel: 680, mass: 3.1,  kbDamp: 12.6, gaitAmp: 0.09, gaitFreq: 6.8 },
+  midboss_inquisitor:  { accel: 460, decel: 620, mass: 3.3,  kbDamp: 12.8, gaitAmp: 0.07, gaitFreq: 5.6 },
+  midboss_crimson_hand:{ accel: 580, decel: 700, mass: 3.2,  kbDamp: 12.8, gaitAmp: 0.09, gaitFreq: 7.0 },
+  boss_warden:         { accel: 420, decel: 600, mass: 5.2,  kbDamp: 14.0, gaitAmp: 0.08, gaitFreq: 4.8 },
+  boss_archon:         { accel: 500, decel: 640, mass: 4.8,  kbDamp: 13.6, gaitAmp: 0.04, gaitFreq: 4.4 },
+  boss_twinblade:      { accel: 760, decel: 780, mass: 4.5,  kbDamp: 13.2, gaitAmp: 0.09, gaitFreq: 8.2 },
+  boss_reaper:         { accel: 480, decel: 620, mass: 5.0,  kbDamp: 13.8, gaitAmp: 0.07, gaitFreq: 5.2 },
+  boss_sovereign:      { accel: 520, decel: 660, mass: 5.6,  kbDamp: 14.4, gaitAmp: 0.04, gaitFreq: 4.2 }
+});
+
+const DEFAULT_PHYSICS = Object.freeze({
+  accel: 540,
+  decel: 700,
+  mass: 1.0,
+  kbDamp: 8.5,
+  gaitAmp: 0.08,
+  gaitFreq: 7.0
+});
+
+function getArchetypePhysics(e) {
+  return ARCHETYPE_PHYSICS[e.type] || DEFAULT_PHYSICS;
+}
+
+// Smooth steering with acceleration/deceleration, pillar lookahead avoidance, and per-archetype gait cadence.
+// Zero per-frame heap allocations.
+function steerMoveEntity(enemy, desiredVx, desiredVy, dt, arena = DEFAULT_ARENA, maxSpeedOverride = 0) {
+  const phys = getArchetypePhysics(enemy);
+  const effArena = arena || DEFAULT_ARENA;
+  const desSpeed = Math.hypot(desiredVx, desiredVy);
+
+  let adjVx = desiredVx;
+  let adjVy = desiredVy;
+
+  // Pillar lookahead avoidance whisker so enemies arc smoothly around stone pillars instead of scraping
+  if (desSpeed > 6 && (enemy.z || 0) <= 20) {
+    const ux = desiredVx / desSpeed;
+    const uy = desiredVy / desSpeed;
+    const r = enemy.radius || 15;
+    const lookAhead = r + 38;
+    const pillars = effArena.pillars || DEFAULT_ARENA.pillars;
+    let avoidX = 0;
+    let avoidY = 0;
+    for (let i = 0; i < pillars.length; i++) {
+      const pil = pillars[i];
+      const toPx = pil.x - enemy.x;
+      const toPy = pil.y - enemy.y;
+      const proj = toPx * ux + toPy * uy;
+      if (proj < -pil.r || proj > lookAhead + pil.r) continue;
+      const perpX = toPx - ux * proj;
+      const perpY = toPy - uy * proj;
+      const perpD = Math.hypot(perpX, perpY);
+      const clearance = r + pil.r + 14;
+      if (perpD < clearance) {
+        const urgency = (clearance - perpD) / clearance;
+        // Pick tangent side consistently using strafeSeed when head-on
+        let tx, ty;
+        if (perpD > 0.5) {
+          tx = -perpX / perpD;
+          ty = -perpY / perpD;
+        } else {
+          const s = enemy.strafeSeed || 1;
+          tx = -uy * s;
+          ty = ux * s;
+        }
+        avoidX += tx * desSpeed * urgency * 1.15;
+        avoidY += ty * desSpeed * urgency * 1.15;
+      }
+    }
+    if (avoidX !== 0 || avoidY !== 0) {
+      adjVx += avoidX;
+      adjVy += avoidY;
+      const cap = maxSpeedOverride > 0 ? maxSpeedOverride : desSpeed;
+      const adjLen = Math.hypot(adjVx, adjVy);
+      if (adjLen > cap && adjLen > 1e-5) {
+        const sc = cap / adjLen;
+        adjVx *= sc;
+        adjVy *= sc;
+      }
+    }
+  }
+
+  // Smooth acceleration/deceleration toward target velocity
+  const svx = enemy.steerVx || 0;
+  const svy = enemy.steerVy || 0;
+  const dvx = adjVx - svx;
+  const dvy = adjVy - svy;
+  const dLen = Math.hypot(dvx, dvy);
+  const rate = desSpeed > Math.hypot(svx, svy) ? phys.accel : phys.decel;
+  const maxDelta = rate * dt;
+  let nvx, nvy;
+  if (dLen <= maxDelta || dLen <= 1e-5) {
+    nvx = adjVx;
+    nvy = adjVy;
+  } else {
+    const f = maxDelta / dLen;
+    nvx = svx + dvx * f;
+    nvy = svy + dvy * f;
+  }
+  enemy.steerVx = nvx;
+  enemy.steerVy = nvy;
+
+  // Per-archetype stride cadence (subtle rhythmic gait speed modulation while moving)
+  const moveMag = Math.hypot(nvx, nvy);
+  let gaitMult = 1.0;
+  if (moveMag > 12) {
+    enemy.gaitPhase = ((enemy.gaitPhase || 0) + dt * phys.gaitFreq) % TAU;
+    gaitMult = 1 + Math.sin(enemy.gaitPhase) * phys.gaitAmp;
+  }
+
+  const slide = moveAndSlideEntity(enemy, nvx * gaitMult * dt, nvy * gaitMult * dt, effArena);
+
+  // Project steering velocity along wall/pillar tangent on contact to eliminate corner jitter
+  if (slide.hitWall) {
+    if (slide.wallNormalX !== 0 && nvx * slide.wallNormalX < 0) enemy.steerVx = 0;
+    if (slide.wallNormalY !== 0 && nvy * slide.wallNormalY < 0) enemy.steerVy = 0;
+  }
+  if (slide.hitPillar) {
+    const vn = enemy.steerVx * slide.normalX + enemy.steerVy * slide.normalY;
+    if (vn < 0) {
+      enemy.steerVx -= vn * slide.normalX;
+      enemy.steerVy -= vn * slide.normalY;
+    }
+  }
+  return slide;
+}
+
 function stepTowardPoint(enemy, destX, destY, speed, dt, arena) {
   const dx = destX - enemy.x;
   const dy = destY - enemy.y;
   const d = Math.hypot(dx, dy);
-  if (d <= 2) return;
-  const step = Math.min(d, speed * dt);
-  moveAndSlideEntity(enemy, (dx / d) * step, (dy / d) * step, arena);
+  if (d <= 2) {
+    return steerMoveEntity(enemy, 0, 0, dt, arena, speed);
+  }
+  const arriveScale = d < 28 ? clamp(d / 28, 0.25, 1) : 1;
+  const targetSpd = speed * arriveScale;
+  return steerMoveEntity(enemy, (dx / d) * targetSpd, (dy / d) * targetSpd, dt, arena, speed);
 }
 
-// Active non-token pressure movement: closes to tighter surround slot AND actively circles/flanks instead of freezing
+// Active non-token pressure movement: closes to tighter surround slot AND actively circles/flanks instead of conga-lining
 function stepPressureOrbit(nctx, enemy, target, director, ring, desiredRadius, speed, dt) {
   const slot = director.getSurroundSlotPos(nctx, enemy, target, ring, desiredRadius);
   const toSlotX = slot.x - enemy.x;
@@ -2879,27 +3385,63 @@ function stepPressureOrbit(nctx, enemy, target, director, ring, desiredRadius, s
 
   const dx = target.x - enemy.x;
   const dy = target.y - enemy.y;
+  const dist = Math.hypot(dx, dy) || 1;
   const toTargetAng = Math.atan2(dy, dx);
   const tangentAng = toTargetAng + (enemy.strafeSeed || 1) * Math.PI * 0.5;
 
-  if (slotDist > 16) {
-    // Move toward slot with subtle flanking weave
-    const mx = (toSlotX / slotDist) * 0.86 + Math.cos(tangentAng) * 0.32;
-    const my = (toSlotY / slotDist) * 0.86 + Math.sin(tangentAng) * 0.32;
+  // Anti-conga-line check: if an ally is directly between us and target, add lateral flank bias
+  let flankBias = 0;
+  const enemies = nctx.state.enemies;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  for (let i = 0; i < enemies.length; i++) {
+    const o = enemies[i];
+    if (!o || o === enemy || o.dead || o.hp <= 0) continue;
+    const ox = o.x - enemy.x;
+    const oy = o.y - enemy.y;
+    const proj = ox * ux + oy * uy;
+    if (proj > 8 && proj < Math.min(dist - 10, 92)) {
+      const side = ox * -uy + oy * ux;
+      if (Math.abs(side) < (enemy.radius || 15) + (o.radius || 15) + 12) {
+        flankBias = side >= 0 ? -0.68 : 0.68;
+        break;
+      }
+    }
+  }
+
+  if (slotDist > 18) {
+    const mx =
+      (toSlotX / slotDist) * 0.84 +
+      Math.cos(tangentAng) * (0.34 + Math.abs(flankBias) * 0.45) +
+      -uy * flankBias;
+    const my =
+      (toSlotY / slotDist) * 0.84 +
+      Math.sin(tangentAng) * (0.34 + Math.abs(flankBias) * 0.45) +
+      ux * flankBias;
     const mlen = Math.hypot(mx, my) || 1;
-    moveAndSlideEntity(enemy, (mx / mlen) * speed * dt, (my / mlen) * speed * dt, nctx.arena);
+    const slide = steerMoveEntity(
+      enemy,
+      (mx / mlen) * speed,
+      (my / mlen) * speed,
+      dt,
+      nctx.arena,
+      speed
+    );
+    if (slide.hitWall) {
+      enemy.strafeSeed = -(enemy.strafeSeed || 1);
+    }
   } else {
-    // Continuously circle and pressure closer instead of idling passively
-    const dist = Math.hypot(dx, dy);
     const radialPull = dist > desiredRadius * 0.9 ? 0.35 : dist < desiredRadius * 0.6 ? -0.25 : 0.1;
     const mx = Math.cos(toTargetAng) * radialPull + Math.cos(tangentAng) * 0.85;
     const my = Math.sin(toTargetAng) * radialPull + Math.sin(tangentAng) * 0.85;
     const mlen = Math.hypot(mx, my) || 1;
-    const slide = moveAndSlideEntity(
+    const slide = steerMoveEntity(
       enemy,
-      (mx / mlen) * speed * 0.72 * dt,
-      (my / mlen) * speed * 0.72 * dt,
-      nctx.arena
+      (mx / mlen) * speed * 0.76,
+      (my / mlen) * speed * 0.76,
+      dt,
+      nctx.arena,
+      speed
     );
     if (slide.hitWall) {
       enemy.strafeSeed = -(enemy.strafeSeed || 1);
@@ -2907,18 +3449,143 @@ function stepPressureOrbit(nctx, enemy, target, director, ring, desiredRadius, s
   }
 }
 
-// Token-holding attacker ignores surround-slot radius and advances directly to guaranteed hit range (<= effectiveReach * 0.65)
+// Token-holding attacker ignores surround-slot radius and advances smoothly to hit range (with slight flank weave if blocked)
 function stepDirectApproach(nctx, enemy, target, commitDist, speed, dt) {
   const dx = target.x - enemy.x;
   const dy = target.y - enemy.y;
   const dist = Math.hypot(dx, dy);
   enemy.facing = dx >= 0 ? 1 : -1;
   if (dist <= commitDist) {
+    steerMoveEntity(enemy, 0, 0, dt, nctx.arena, speed);
     return true;
   }
-  const step = Math.min(dist, speed * dt);
-  moveAndSlideEntity(enemy, (dx / dist) * step, (dy / dist) * step, nctx.arena);
+  const ux = dx / dist;
+  const uy = dy / dist;
+  let vx = ux * speed;
+  let vy = uy * speed;
+  // Slight side-step around allies blocking direct approach
+  const enemies = nctx.state.enemies;
+  for (let i = 0; i < enemies.length; i++) {
+    const o = enemies[i];
+    if (!o || o === enemy || o.dead || o.hp <= 0) continue;
+    const ox = o.x - enemy.x;
+    const oy = o.y - enemy.y;
+    const proj = ox * ux + oy * uy;
+    if (proj > 6 && proj < Math.min(dist - 8, 68)) {
+      const side = ox * -uy + oy * ux;
+      if (Math.abs(side) < (enemy.radius || 15) + (o.radius || 15) + 6) {
+        const dodge = side >= 0 ? -0.45 : 0.45;
+        vx = (ux + -uy * dodge) * speed;
+        vy = (uy + ux * dodge) * speed;
+        break;
+      }
+    }
+  }
+  steerMoveEntity(enemy, vx, vy, dt, nctx.arena, speed);
   return Math.hypot(target.x - enemy.x, target.y - enemy.y) <= commitDist;
+}
+
+// Returns true if a living ally stands inside the firing corridor between shooter and target
+function isShotBlockedByAlly(nctx, shooter, target, clearance = 14) {
+  const dx = target.x - shooter.x;
+  const dy = target.y - shooter.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 24) return false;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const enemies = nctx.state.enemies;
+  for (let i = 0; i < enemies.length; i++) {
+    const o = enemies[i];
+    if (!o || o === shooter || o.dead || o.hp <= 0 || (o.spawnTimer || 0) > 0) continue;
+    const ox = o.x - shooter.x;
+    const oy = o.y - shooter.y;
+    const proj = ox * ux + oy * uy;
+    if (proj <= 10 || proj >= dist - 14) continue;
+    const perp = Math.abs(ox * -uy + oy * ux);
+    if (perp < (o.radius || 15) + clearance) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Smart ranged kiting, strafing, and lateral repositioning around pillars or blocking allies
+function stepRangedKiteAndStrafe(
+  nctx,
+  enemy,
+  target,
+  director,
+  minPrefDist,
+  idealDist,
+  maxPrefDist,
+  speed,
+  dt,
+  blocked = false
+) {
+  const dx = target.x - enemy.x;
+  const dy = target.y - enemy.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const side = enemy.strafeSeed || 1;
+  const tx = -uy * side;
+  const ty = ux * side;
+
+  let vx = 0;
+  let vy = 0;
+  if (blocked) {
+    // Reposition sharply laterally to clear pillar or ally firing line
+    const radial = dist < minPrefDist ? -0.25 : dist > maxPrefDist ? 0.25 : 0;
+    vx = (tx * 0.96 + ux * radial) * speed * 1.18;
+    vy = (ty * 0.96 + uy * radial) * speed * 1.18;
+  } else if (dist < minPrefDist) {
+    // Kite away while strafing so ranged mobs maintain preferred range
+    vx = (-ux * 0.82 + tx * 0.57) * speed * 1.05;
+    vy = (-uy * 0.82 + ty * 0.57) * speed * 1.05;
+  } else if (dist > maxPrefDist) {
+    vx = (ux * 0.86 + tx * 0.35) * speed * 1.1;
+    vy = (uy * 0.86 + ty * 0.35) * speed * 1.1;
+  } else {
+    // Smooth strafe at preferred range
+    const pull = clamp((dist - idealDist) / 140, -0.35, 0.35);
+    vx = (ux * pull + tx * 0.92) * speed * 0.88;
+    vy = (uy * pull + ty * 0.92) * speed * 0.88;
+  }
+
+  const slide = steerMoveEntity(enemy, vx, vy, dt, nctx.arena, speed * 1.2);
+  if (slide.hitWall) {
+    enemy.strafeSeed = -side;
+  }
+  return slide;
+}
+
+// Shieldbearer ally-guard lookup: finds nearest vulnerable ranged/caster ally to interpose in front of
+function findAllyToGuard(nctx, shieldbearer, target) {
+  let best = null;
+  let bestScore = 1e9;
+  const enemies = nctx.state.enemies;
+  for (let i = 0; i < enemies.length; i++) {
+    const o = enemies[i];
+    if (!o || o === shieldbearer || o.dead || o.hp <= 0 || (o.spawnTimer || 0) > 0) continue;
+    if (
+      o.type !== 'acolyte' &&
+      o.type !== 'crossbow' &&
+      o.type !== 'chanter' &&
+      o.type !== 'bomber'
+    ) {
+      continue;
+    }
+    const dToAlly = Math.hypot(o.x - shieldbearer.x, o.y - shieldbearer.y);
+    if (dToAlly > 340) continue;
+    const dAllyToTarget = Math.hypot(target.x - o.x, target.y - o.y);
+    if (dAllyToTarget < 70 || dAllyToTarget > 560) continue;
+    const score = dToAlly + dAllyToTarget * 0.35;
+    if (score < bestScore) {
+      bestScore = score;
+      best = o;
+    }
+  }
+  return best;
 }
 
 function rotateAngleToward(cur, target, maxStep) {
@@ -2986,12 +3653,26 @@ function handleCommonStaggerAndRecover(director, enemy, dt, resumeState) {
     enemy.parryable = false;
     enemy.isBullCharging = false;
     director.releaseAttackToken(enemy);
+    // Open a learnable vulnerable Punish Window after big boss/warden signature attacks
+    if (
+      enemy.isBoss &&
+      !enemy._punishGrantedForRecover &&
+      BOSS_PUNISH_MOVES.has(enemy.lastMove || '')
+    ) {
+      enemy._punishGrantedForRecover = true;
+      const pDur = (enemy.phase || 1) >= 3 ? 0.85 : (enemy.phase || 1) === 2 ? 0.98 : 1.12;
+      enemy.punishTimer = Math.max(enemy.punishTimer || 0, pDur);
+      enemy.aiTimer = Math.max(enemy.aiTimer || 0, pDur);
+    }
     enemy.aiTimer -= dt;
     if (enemy.aiTimer <= 0) {
+      enemy._punishGrantedForRecover = false;
+      enemy.punishTimer = 0;
       enemy.aiState = resumeState;
     }
     return true;
   }
+  enemy._punishGrantedForRecover = false;
   return false;
 }
 
@@ -3566,7 +4247,17 @@ const wraithArchetypeHandler = {
         }
       }
 
-      stepPressureOrbit(nctx, e, target, director, 'inner', 64, e.speed, dt);
+      const guardAlly = findAllyToGuard(nctx, e, target);
+      if (guardAlly) {
+        const gdx = target.x - guardAlly.x;
+        const gdy = target.y - guardAlly.y;
+        const gd = Math.hypot(gdx, gdy) || 1;
+        const postX = guardAlly.x + (gdx / gd) * 58;
+        const postY = guardAlly.y + (gdy / gd) * 58;
+        stepTowardPoint(e, postX, postY, e.speed * 1.04, dt, nctx.arena);
+      } else {
+        stepPressureOrbit(nctx, e, target, director, 'inner', 64, e.speed, dt);
+      }
     } else if (e.aiState === 'approach') {
       e.approachTimer = (e.approachTimer || 2.6) - dt;
       if (e.approachTimer <= 0) {
@@ -3638,26 +4329,34 @@ const wraithArchetypeHandler = {
         e.vy = Math.sin(e.strikeAngle) * 340;
         nctx.sfx?.slash?.(1, 1.22);
 
-        // Elite Twist: short twin-crescent 22 HP shadow dagger pair alongside blink-ambush slash
-        if (e.isElite && e._wasBlinkAmbush) {
-          for (const side of [-1, 1]) {
-            const dang = e.strikeAngle + side * 0.24;
-            const spd = 340;
+        // Wraith spiral ring burst of parryable wraith_shards on blink-ambush (wave-scaled)
+        if (e._wasBlinkAmbush) {
+          const wWave = nctx.state.wave ?? 1;
+          const shardCount = e.isElite || wWave >= 26 ? 6 : 4;
+          const spinDir = e.strafeSeed || 1;
+          const spd = 245;
+          for (let k = 0; k < shardCount; k++) {
+            const dang = e.strikeAngle + (k * TAU) / shardCount;
             nctx.state.projectiles.push({
-              kind: 'boss_wave',
+              kind: 'orb',
+              subKind: 'wraith_shard',
+              shape: 'spiral',
+              effect: 'parryable',
+              moveType: 'curve',
+              parryable: true,
               tier: 'standard',
               friendly: false,
               owner: e,
-              scale: 1.5,
               x: e.lockX + Math.cos(dang) * 18,
               y: e.lockY + Math.sin(dang) * 18,
               vx: Math.cos(dang) * spd,
               vy: Math.sin(dang) * spd,
               angle: dang,
-              radius: 9,
-              damage: 22,
-              life: 0.62,
-              maxLife: 0.62
+              curveRate: 0.34 * spinDir,
+              radius: 8,
+              damage: 20,
+              life: 1.75,
+              maxLife: 1.75
             });
           }
         }
@@ -4452,23 +5151,56 @@ const lancerArchetypeHandler = {
         e.vy = Math.sin(e.strikeAngle) * 380;
         nctx.sfx?.slash?.(1, 1.35);
 
-        // Elite Twist: 25 HP reflectable dusk-pike projectile (380 px/s)
+        // Elite Twist: 25 HP reflectable accelerating dusk-pike shard
         nctx.sfx?.projectileFire?.();
         nctx.state.projectiles.push({
           kind: 'glaive_lance',
+          subKind: 'glaive_lance',
+          shape: 'shard',
+          effect: 'parryable',
+          moveType: 'accelerating',
+          parryable: true,
+          accel: 280,
+          maxSpeed: 560,
           tier: 'standard',
           friendly: false,
           owner: e,
           x: e.lockX + Math.cos(e.strikeAngle) * 24,
           y: e.lockY + Math.sin(e.strikeAngle) * 24,
-          vx: Math.cos(e.strikeAngle) * 380,
-          vy: Math.sin(e.strikeAngle) * 380,
+          vx: Math.cos(e.strikeAngle) * 300,
+          vy: Math.sin(e.strikeAngle) * 300,
           angle: e.strikeAngle,
-          radius: 10,
+          radius: 11,
           damage: 25,
           life: 2.1,
           maxLife: 2.1
         });
+        if (e.isElite || (nctx.state.wave ?? 1) >= 32) {
+          for (const side of [-1, 1]) {
+            const rang = e.strikeAngle + side * 0.32;
+            nctx.state.projectiles.push({
+              kind: 'orb',
+              subKind: 'ricochet_shard',
+              shape: 'shard',
+              effect: 'parryable',
+              moveType: 'straight',
+              parryable: true,
+              tier: 'standard',
+              friendly: false,
+              owner: e,
+              bounces: 1,
+              x: e.lockX + Math.cos(rang) * 20,
+              y: e.lockY + Math.sin(rang) * 20,
+              vx: Math.cos(rang) * 320,
+              vy: Math.sin(rang) * 320,
+              angle: rang,
+              radius: 8,
+              damage: 20,
+              life: 2.6,
+              maxLife: 2.6
+            });
+          }
+        }
       }
     } else if (e.aiState === 'thrust3_strike') {
       e.aiTimer -= dt;
@@ -4870,33 +5602,28 @@ const acolyteArchetypeHandler = {
     if (e.aiState === 'orbit') {
       e.facing = dx >= 0 ? 1 : -1;
       const losClear = hasLineOfSight(e.x, e.y, target.x, target.y, nctx.arena, 10);
+      const allyBlocked = losClear && isShotBlockedByAlly(nctx, e, target, 12);
 
-      if (!losClear) {
-        // Actively strafe laterally at 1.2x speed to peek around occluding stone pillar
-        const peekAng = toTarget + e.strafeSeed * Math.PI * 0.5;
-        const peekStep = e.speed * 1.2 * dt;
-        const slideRes = moveAndSlideEntity(
-          e,
-          Math.cos(peekAng) * peekStep,
-          Math.sin(peekAng) * peekStep,
-          nctx.arena
-        );
-        if (slideRes.hitWall) {
-          e.strafeSeed *= -1;
-        }
+      if (!losClear || allyBlocked) {
+        stepRangedKiteAndStrafe(nctx, e, target, director, 210, 300, 470, e.speed, dt, true);
         return;
       }
 
-      if (e.attackCooldown <= 0 && dist <= 560) {
+      if (e.attackCooldown <= 0 && dist <= 560 && dist >= 130) {
         if (director.requestAttackToken(nctx, e, 1.0, false)) {
           e.aiState = 'windup';
-          const isWave6Plus =
-            (nctx.state.waveIndex ?? 0) >= 5 || (nctx.state.wave ?? 1) >= 6;
-          e.orbOffsets = e.isElite
-            ? [-0.24, 0, 0.24]
-            : isWave6Plus
-            ? [0, 0.18 * (e.strafeSeed || 1)]
-            : [0];
+          e._castCount = (e._castCount || 0) + 1;
+          const aWave = nctx.state.wave ?? 1;
+          if (e.isElite) {
+            e.orbOffsets = [-0.24, 0, 0.24];
+          } else if (aWave >= 5) {
+            e.orbOffsets = [-0.24, 0, 0.24];
+          } else if (aWave >= 3 && e._castCount % 2 === 0) {
+            e.orbOffsets = [-0.22, 0, 0.22];
+          } else {
+            e.orbOffsets = [0];
+          }
+          e._ricochetOuter = e.isElite || (aWave >= 7 && e._castCount % 3 === 0);
           e.strafeSeed = -(e.strafeSeed || 1);
           e.volleyCount = e.orbOffsets.length;
           const pred = director.predictTargetPos(target, 0.20, nctx.arena, 42);
@@ -4907,11 +5634,7 @@ const acolyteArchetypeHandler = {
         }
       }
 
-      if (dist > 520) {
-        stepDirectApproach(nctx, e, target, 480, e.speed * 1.12, dt);
-      } else {
-        stepPressureOrbit(nctx, e, target, director, 'outer', 260, e.speed, dt);
-      }
+      stepRangedKiteAndStrafe(nctx, e, target, director, 210, 300, 470, e.speed, dt, false);
     } else if (e.aiState === 'windup') {
       const lockState = updateWindupLock(e, dt, () => {
         const curTarget = e.currentTarget || target;
@@ -4934,21 +5657,28 @@ const acolyteArchetypeHandler = {
           // Staggered chevron muzzle offset for Elite 3-orb crossfire fan
           const muzzleDist = e.isElite && off === 0 ? 25 : 16;
           nctx.sfx?.projectileFire?.();
+          const isRicochet = Boolean(e._ricochetOuter && off !== 0);
           nctx.state.projectiles.push({
             kind: 'orb',
+            subKind: isRicochet ? 'ricochet_shard' : 'blood_bolt',
+            shape: isRicochet ? 'shard' : 'orb',
+            effect: 'parryable',
+            moveType: 'straight',
+            parryable: true,
             tier: 'standard',
             pierce: false,
             friendly: false,
             owner: e,
+            bounces: isRicochet ? 1 : 0,
             x: ox + Math.cos(ang) * muzzleDist,
             y: oy + Math.sin(ang) * muzzleDist,
             vx: Math.cos(ang) * spd,
             vy: Math.sin(ang) * spd,
             angle: ang,
-            radius: 10,
+            radius: 8,
             damage: 20,
-            life: 3.3,
-            maxLife: 3.3
+            life: isRicochet ? 3.5 : 3.1,
+            maxLife: isRicochet ? 3.5 : 3.1
           });
         }
 
@@ -5079,11 +5809,7 @@ const bomberArchetypeHandler = {
         }
       }
 
-      if (dist > 480) {
-        stepDirectApproach(nctx, e, target, 440, e.speed * 1.15, dt);
-      } else {
-        stepPressureOrbit(nctx, e, target, director, 'outer', 250, e.speed, dt);
-      }
+      stepRangedKiteAndStrafe(nctx, e, target, director, 195, 290, 460, e.speed, dt, false);
     } else if (e.aiState === 'windup') {
       e.parryable = false;
       const lockState = updateWindupLock(
@@ -5133,7 +5859,8 @@ const bomberArchetypeHandler = {
             hazardLife: 2.1,
             tickDamage: 10,
             owner: e,
-            droppedOnDeath: false
+            droppedOnDeath: false,
+            mortarKind: 'lit_bomb'
           });
         }
 
@@ -5186,36 +5913,41 @@ const bomberArchetypeHandler = {
 //     double-line laser sightline lock (sniperLock -> sniperFire),
 //     45 HP Tier 2 Heavy bolt (780 px/s, radius 9, pierce: false),
 //     Elite 2-bolt rapid double-tap (bolt 2 0.14s later along locked sightline)
-function fireCrossbowHeavyBolt(nctx, e, ox, oy, angle) {
+function fireCrossbowHeavyBolt(nctx, e, ox, oy, angle, isLeadLight = false) {
   nctx.sfx?.sniperFire?.();
-  e.vx = (e.vx || 0) - Math.cos(angle) * 145;
-  e.vy = (e.vy || 0) - Math.sin(angle) * 145;
+  e.vx = (e.vx || 0) - Math.cos(angle) * (isLeadLight ? 90 : 145);
+  e.vy = (e.vy || 0) - Math.sin(angle) * (isLeadLight ? 90 : 145);
   nctx.spawnPixels(
     ox + Math.cos(angle) * 18,
     oy + Math.sin(angle) * 18,
     6,
-    '#ffe28a',
+    isLeadLight ? '#f22038' : '#ffe28a',
     155,
     angle,
     0.32
   );
 
-  const spd = 780;
+  const spd = isLeadLight ? 480 : 580;
   nctx.state.projectiles.push({
     kind: 'boss_wave',
     subKind: 'crossbow_bolt',
-    tier: 'heavy',
+    shape: 'shard',
+    effect: isLeadLight ? 'parryable' : 'damage',
+    moveType: 'accelerating',
+    parryable: Boolean(isLeadLight),
+    accel: 340,
+    maxSpeed: isLeadLight ? 700 : 840,
+    tier: isLeadLight ? 'standard' : 'heavy',
     pierce: false,
     friendly: false,
     owner: e,
-    scale: 1.85,
     x: ox + Math.cos(angle) * 16,
     y: oy + Math.sin(angle) * 16,
     vx: Math.cos(angle) * spd,
     vy: Math.sin(angle) * spd,
     angle,
-    radius: 9,
-    damage: 45,
+    radius: isLeadLight ? 8 : 14,
+    damage: isLeadLight ? 24 : 45,
     life: 1.9,
     maxLife: 1.9
   });
@@ -5257,23 +5989,14 @@ const crossbowArchetypeHandler = {
     if (e.aiState === 'orbit') {
       e.facing = dx >= 0 ? 1 : -1;
       const losClear = hasLineOfSight(e.x, e.y, target.x, target.y, nctx.arena, 8);
+      const allyBlocked = losClear && isShotBlockedByAlly(nctx, e, target, 12);
 
-      if (!losClear) {
-        const peekAng = toTarget + e.strafeSeed * Math.PI * 0.5;
-        const peekStep = e.speed * 1.2 * dt;
-        const slideRes = moveAndSlideEntity(
-          e,
-          Math.cos(peekAng) * peekStep,
-          Math.sin(peekAng) * peekStep,
-          nctx.arena
-        );
-        if (slideRes.hitWall) {
-          e.strafeSeed *= -1;
-        }
+      if (!losClear || allyBlocked) {
+        stepRangedKiteAndStrafe(nctx, e, target, director, 240, 350, 560, e.speed, dt, true);
         return;
       }
 
-      if (e.attackCooldown <= 0 && dist <= 660) {
+      if (e.attackCooldown <= 0 && dist <= 660 && dist >= 150) {
         if (director.requestAttackToken(nctx, e, 1.5, false)) {
           e.aiState = 'windup';
           e.parryable = false;
@@ -5286,11 +6009,7 @@ const crossbowArchetypeHandler = {
         }
       }
 
-      if (dist > 600) {
-        stepDirectApproach(nctx, e, target, 540, e.speed * 1.12, dt);
-      } else {
-        stepPressureOrbit(nctx, e, target, director, 'outer', 300, e.speed, dt);
-      }
+      stepRangedKiteAndStrafe(nctx, e, target, director, 240, 350, 560, e.speed, dt, false);
     } else if (e.aiState === 'windup') {
       e.parryable = false;
       const lockState = updateWindupLock(
@@ -5318,12 +6037,14 @@ const crossbowArchetypeHandler = {
       if (lockState.finished) {
         const ox = e.lockX ?? e.x;
         const oy = e.lockY ?? e.y;
-        fireCrossbowHeavyBolt(nctx, e, ox, oy, e.strikeAngle);
+        const xWave = nctx.state.wave ?? 1;
+        const doVolley = e.isElite || xWave >= 18;
+        fireCrossbowHeavyBolt(nctx, e, ox, oy, e.strikeAngle, doVolley && !e.isElite);
 
-        if (e.isElite) {
+        if (doVolley) {
           e._doubleTapAngle = e.strikeAngle;
           e.aiState = 'double_tap';
-          e.aiTimer = 0.14;
+          e.aiTimer = e.isElite ? 0.14 : 0.18;
         } else {
           director.releaseAttackToken(e);
           e.aiState = 'recover';
@@ -5606,18 +6327,10 @@ const chanterArchetypeHandler = {
     if (e.aiState === 'orbit') {
       e.facing = dx >= 0 ? 1 : -1;
       const losClear = hasLineOfSight(e.x, e.y, target.x, target.y, nctx.arena, 8);
+      const allyBlocked = losClear && isShotBlockedByAlly(nctx, e, target, 12);
 
-      if (!losClear) {
-        const peekAng = toTarget + (e.strafeSeed || 1) * Math.PI * 0.5;
-        const slideRes = moveAndSlideEntity(
-          e,
-          Math.cos(peekAng) * e.speed * 1.2 * dt,
-          Math.sin(peekAng) * e.speed * 1.2 * dt,
-          nctx.arena
-        );
-        if (slideRes.hitWall) {
-          e.strafeSeed = -(e.strafeSeed || 1);
-        }
+      if (!losClear || allyBlocked) {
+        stepRangedKiteAndStrafe(nctx, e, target, director, 240, 320, 480, e.speed, dt, true);
         return;
       }
 
@@ -5651,27 +6364,38 @@ const chanterArchetypeHandler = {
       if (lockState.finished) {
         const ox = e.lockX ?? e.x;
         const oy = e.lockY ?? e.y;
+        e._castCount = (e._castCount || 0) + 1;
         const offsets =
           Array.isArray(e.orbOffsets) && e.orbOffsets.length > 0 ? e.orbOffsets : [0];
-        const spd = 305;
+        const castHoming = e.isElite || e._castCount % 2 === 0;
 
         for (const off of offsets) {
           const ang = e.strikeAngle + off;
+          const isHoming = castHoming && off === 0;
+          const spd = isHoming ? 185 : 305;
           nctx.state.projectiles.push({
             kind: 'orb',
-            tier: 'standard',
+            subKind: isHoming ? 'homing_hex' : 'hex_sigil',
+            shape: isHoming ? 'homing' : 'spiral',
+            effect: isHoming ? 'slow' : 'parryable',
+            moveType: isHoming ? 'homing' : 'curve',
+            parryable: !isHoming,
+            tier: isHoming ? 'heavy' : 'standard',
             pierce: false,
             friendly: false,
             owner: e,
+            homingRate: isHoming ? 1.55 : 0,
+            homingDuration: 2.1,
+            curveRate: isHoming ? 0 : 0.24,
             x: ox + Math.cos(ang) * 16,
             y: oy + Math.sin(ang) * 16,
             vx: Math.cos(ang) * spd,
             vy: Math.sin(ang) * spd,
             angle: ang,
-            radius: 10,
+            radius: 8,
             damage: 20,
-            life: 3.1,
-            maxLife: 3.1
+            life: isHoming ? 2.6 : 3.1,
+            maxLife: isHoming ? 2.6 : 3.1
           });
         }
 
@@ -5822,6 +6546,67 @@ const censerArchetypeHandler = {
           );
         }
 
+        // Lob 2 (or 3 for Elite) arcing ember clusters leaving short-lived floor embers
+        const emberCount = e.isElite ? 3 : 2;
+        const cTgt = e.currentTarget || target;
+        for (let m = 0; m < emberCount; m++) {
+          const sideOff = (m - (emberCount - 1) * 0.5) * 0.55;
+          const lobAng = e.strikeAngle + sideOff;
+          const baseDist = cTgt ? clamp(Math.hypot(cTgt.x - ox, cTgt.y - oy), 110, 280) : 185;
+          const tx = clamp(ox + Math.cos(lobAng) * baseDist, nctx.arena.wallPad + 48, nctx.arena.w - nctx.arena.wallPad - 48);
+          const ty = clamp(oy + Math.sin(lobAng) * baseDist, nctx.arena.wallPad + 48, nctx.arena.h - nctx.arena.wallPad - 48);
+          nctx.state.mortars.push({
+            startX: ox,
+            startY: oy - 10,
+            x: ox,
+            y: oy - 10,
+            targetX: tx,
+            targetY: ty,
+            z: 14,
+            elapsed: -m * 0.10,
+            duration: 0.88,
+            blastRadius: 44,
+            playerDamage: 22,
+            enemyDamage: 0,
+            hazardRadius: 36,
+            hazardLife: 2.4,
+            hazardTickDamage: 8,
+            owner: e,
+            droppedOnDeath: false,
+            mortarKind: 'censer_ember'
+          });
+        }
+        for (const side of [-1, 1]) {
+          const eang = e.strikeAngle + side * 0.28;
+          const isSplit = Boolean(e.isElite && side === 1);
+          nctx.state.projectiles.push({
+            kind: 'orb',
+            subKind: 'ember_cluster',
+            shape: 'orb',
+            effect: 'poison',
+            moveType: isSplit ? 'splitting' : 'straight',
+            parryable: false,
+            tier: 'heavy',
+            friendly: false,
+            owner: e,
+            x: ox + Math.cos(eang) * 20,
+            y: oy + Math.sin(eang) * 20,
+            vx: Math.cos(eang) * 210,
+            vy: Math.sin(eang) * 210,
+            angle: eang,
+            radius: 8,
+            damage: 18,
+            life: 1.55,
+            maxLife: 1.55,
+            splitCount: isSplit ? 3 : 0,
+            splitTime: 0.72,
+            splitChildDamage: 14,
+            splitChildSpeed: 230,
+            splitChildEffect: 'poison',
+            splitChildShape: 'orb'
+          });
+        }
+
         nctx.addShake(3.2);
         director.releaseAttackToken(e);
         e.aiState = 'recover';
@@ -5937,60 +6722,447 @@ function selectBossTarget(nctx, director, b) {
   return director.selectTarget(nctx, b);
 }
 
-function isBossSafeForPhaseBurst(b) {
-  if (!b) return false;
-  const st = String(b.aiState || '');
-  return (
-    !b.unblockableMove &&
-    (b.z || 0) <= 0.5 &&
-    (st === 'stalk' || st === 'recover' || st === 'stagger' || st === '')
-  );
+/* ============================================================================
+ * ROTMG-STYLE BOSS PHASE DIRECTOR, INVULNERABLE WARD TRANSITIONS, MINION
+ * SUMMONING & LEARNABLE ROTATING PATTERN SCHEDULES (3–4 PHASES PER BOSS)
+ * ============================================================================ */
+const BOSS_PATTERNS = Object.freeze({
+  boss_warden: Object.freeze({
+    1: ['slam', 'charge', 'curtain'],
+    2: ['wall', 'charge', 'curtain', 'slam', 'cataclysm'],
+    3: ['wall', 'curtain', 'charge', 'slam', 'cataclysm']
+  }),
+  boss_archon: Object.freeze({
+    1: ['spiral', 'fan', 'rain'],
+    2: ['wall', 'fan', 'spiral', 'rain', 'judgment'],
+    3: ['wall', 'spiral', 'fan', 'rain', 'judgment']
+  }),
+  boss_twinblade: Object.freeze({
+    1: ['flurry', 'lattice', 'xdash'],
+    2: ['wall', 'flurry', 'lattice', 'xdash', 'guillotine'],
+    3: ['wall', 'lattice', 'flurry', 'xdash', 'guillotine']
+  }),
+  boss_reaper: Object.freeze({
+    1: ['leap', 'smash', 'celestial'],
+    2: ['wall', 'smash', 'leap', 'celestial', 'execute'],
+    3: ['wall', 'celestial', 'leap', 'smash', 'execute']
+  }),
+  midboss_gatekeeper: Object.freeze({
+    1: ['charge', 'combo', 'quake'],
+    2: ['quake', 'charge', 'combo']
+  }),
+  midboss_prior: Object.freeze({
+    1: ['rosary', 'mortars', 'benediction'],
+    2: ['mortars', 'rosary', 'benediction']
+  }),
+  midboss_sentinels: Object.freeze({
+    1: ['pike', 'scissor', 'donut'],
+    2: ['scissor', 'pike', 'donut']
+  }),
+  midboss_inquisitor: Object.freeze({
+    1: ['arbalest', 'stakes', 'sweep'],
+    2: ['stakes', 'arbalest', 'sweep']
+  }),
+  midboss_crimson_hand: Object.freeze({
+    1: ['trident', 'cleave', 'lash'],
+    2: ['lash', 'trident', 'cleave']
+  })
+});
+
+const BOSS_PUNISH_MOVES = new Set([
+  'slam',
+  'charge',
+  'wall',
+  'flurry',
+  'lattice',
+  'smash',
+  'twin_lunge',
+  'gravity_collapse',
+  'cataclysm',
+  'judgment',
+  'guillotine',
+  'execute',
+  'leap',
+  'eclipse_supernova',
+  'lunar_guillotine',
+  'quake',
+  'benediction',
+  'donut',
+  'sweep',
+  'lash'
+]);
+
+export const BOSS_MINION_WAVES = Object.freeze({
+  boss_warden: Object.freeze({
+    2: Object.freeze([
+      { type: 'ghoul', count: 2 },
+      { type: 'shieldbearer', count: 1 }
+    ]),
+    3: Object.freeze([
+      { type: 'knight', count: 2 },
+      { type: 'acolyte', count: 1 }
+    ]),
+    reinforce: Object.freeze([{ type: 'ghoul', count: 2 }])
+  }),
+  boss_archon: Object.freeze({
+    2: Object.freeze([
+      { type: 'acolyte', count: 2 },
+      { type: 'crossbow', count: 1 }
+    ]),
+    3: Object.freeze([
+      { type: 'wraith', count: 2 },
+      { type: 'acolyte', count: 2 }
+    ]),
+    reinforce: Object.freeze([
+      { type: 'acolyte', count: 1 },
+      { type: 'ghoul', count: 1 }
+    ])
+  }),
+  boss_twinblade: Object.freeze({
+    2: Object.freeze([
+      { type: 'wraith', count: 2 },
+      { type: 'flagellant', count: 1 }
+    ]),
+    3: Object.freeze([
+      { type: 'flagellant', count: 2 },
+      { type: 'chanter', count: 1 }
+    ]),
+    reinforce: Object.freeze([
+      { type: 'wraith', count: 1 },
+      { type: 'flagellant', count: 1 }
+    ])
+  }),
+  boss_reaper: Object.freeze({
+    2: Object.freeze([
+      { type: 'lancer', count: 2 },
+      { type: 'censer', count: 1 }
+    ]),
+    3: Object.freeze([
+      { type: 'executioner', count: 1 },
+      { type: 'bomber', count: 2 }
+    ]),
+    reinforce: Object.freeze([
+      { type: 'lancer', count: 1 },
+      { type: 'bomber', count: 1 }
+    ])
+  }),
+  boss_sovereign: Object.freeze({
+    2: Object.freeze([
+      { type: 'wraith', count: 2 },
+      { type: 'chanter', count: 1 }
+    ]),
+    3: Object.freeze([
+      { type: 'lancer', count: 2 },
+      { type: 'censer', count: 1 }
+    ]),
+    4: Object.freeze([
+      { type: 'executioner', count: 1 },
+      { type: 'crossbow', count: 2 },
+      { type: 'chanter', count: 1 }
+    ]),
+    reinforce: Object.freeze([
+      { type: 'wraith', count: 1 },
+      { type: 'crossbow', count: 1 }
+    ])
+  })
+});
+
+function countActiveBossMinions(nctx, bossId = null) {
+  let count = 0;
+  for (const e of nctx.state.enemies) {
+    if (!e || e.dead || e.hp <= 0 || !e.isBossMinion) continue;
+    if (!bossId || e.summonerBossId === bossId) count++;
+  }
+  if (Array.isArray(nctx.state.spawnRifts)) {
+    for (const r of nctx.state.spawnRifts) {
+      if (!r || !r.spawnSpec || !r.spawnSpec.isBossMinion) continue;
+      if (!bossId || r.spawnSpec.summonerBossId === bossId) count++;
+    }
+  }
+  return count;
 }
 
-function triggerBossPhaseBurst(nctx, b, opts = {}) {
-  if (!isBossSafeForPhaseBurst(b)) {
-    b._deferredPhaseBurstOpts = opts;
-    return;
+function computeBossMinionSpawnPoint(nctx, b, slotIdx, totalSlots) {
+  const arena = nctx.arena || DEFAULT_ARENA;
+  const pad = (arena.wallPad ?? 56) + 46;
+  const living = getLivingPlayers(nctx);
+  const seedOff = ((b._patternSeed || 1) % 360) * (Math.PI / 180);
+  const waveSeq = b.minionWaveSeq || 0;
+  const baseAng = seedOff + waveSeq * 1.15 + (slotIdx * TAU) / Math.max(1, totalSlots);
+
+  for (let ringTry = 0; ringTry < 4; ringTry++) {
+    const dist = 165 + ringTry * 48;
+    const ang = baseAng + ringTry * 0.42;
+    const rawX = clamp(b.x + Math.cos(ang) * dist, pad, arena.w - pad);
+    const rawY = clamp(b.y + Math.sin(ang) * dist, pad, arena.h - pad);
+    const clamped = clampPointOutsideArenaObstacles(rawX, rawY, 18, arena);
+
+    let tooClose = false;
+    for (const p of living) {
+      if (Math.hypot(clamped.x - p.x, clamped.y - p.y) < 125) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (!tooClose || ringTry === 3) {
+      return clamped;
+    }
+  }
+  return clampPointOutsideArenaObstacles(arena.w * 0.5, pad + 30, 18, arena);
+}
+
+export function summonBossMinionWave(nctx, b, waveKey) {
+  const table = BOSS_MINION_WAVES[b.type];
+  if (!table) return 0;
+  const entries = table[waveKey];
+  if (!Array.isArray(entries) || entries.length === 0) return 0;
+
+  const partySize = clamp(
+    Math.round(Number(b.partySizeAtSpawn ?? nctx.state.partySize) || getActivePartyPlayers(nctx).length || 1),
+    1,
+    4
+  );
+  const maxActive = 5 + (partySize - 1) * 2;
+  let curActive = countActiveBossMinions(nctx, b.id);
+  if (curActive >= maxActive) return 0;
+
+  const specs = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const extraCoop = i === 0 && partySize >= 2 ? (partySize >= 4 ? 2 : 1) : 0;
+    const want = entry.count + extraCoop;
+    for (let c = 0; c < want; c++) {
+      if (curActive + specs.length >= maxActive) break;
+      specs.push(entry.type);
+    }
+  }
+  if (specs.length === 0) return 0;
+
+  b.minionWaveSeq = (b.minionWaveSeq || 0) + 1;
+  if (!Array.isArray(nctx.state.spawnRifts)) nctx.state.spawnRifts = [];
+
+  for (let sIdx = 0; sIdx < specs.length; sIdx++) {
+    const pos = computeBossMinionSpawnPoint(nctx, b, sIdx, specs.length);
+    nctx.state.spawnRifts.push({
+      x: Math.round(pos.x),
+      y: Math.round(pos.y),
+      timer: 0.55,
+      maxTimer: 0.55,
+      spawnSpec: {
+        type: specs[sIdx],
+        elite: false,
+        hpMult: 1 + (partySize - 1) * 0.15,
+        partySize,
+        ignoreWaveScale: true,
+        partyHpApplied: true,
+        isBossMinion: true,
+        summonerBossId: b.id
+      }
+    });
+    nctx.spawnPixels(pos.x, pos.y, 6, '#e02443', 120);
+  }
+  nctx.sfx?.spawnRift?.(false);
+  return specs.length;
+}
+
+function spawnPhaseTransitionHazards(nctx, b, phaseNum) {
+  const arena = nctx.arena || DEFAULT_ARENA;
+  const cx = arena.w * 0.5;
+  const cy = arena.h * 0.5;
+  const count = b.isMajorBoss ? (phaseNum >= 3 ? 3 : 2) : 2;
+  const nowTime = nctx.state.time || 0;
+  const baseAng = Math.atan2(b.y - cy, b.x - cx) + Math.PI * 0.25;
+  for (let k = 0; k < count; k++) {
+    const ang = baseAng + (k * TAU) / count;
+    const dist = b.isMajorBoss ? 245 : 200;
+    const hx = clamp(cx + Math.cos(ang) * dist, 150, arena.w - 150);
+    const hy = clamp(cy + Math.sin(ang) * dist, 140, arena.h - 140);
+    nctx.state.enemyArenaEffects.push({
+      kind: 'chain_scorch_ring',
+      ox: hx,
+      oy: hy,
+      innerR: 26,
+      outerR: 62,
+      damage: b.isMajorBoss ? 14 : 12,
+      life: b.isMajorBoss ? 13.0 : 10.0,
+      maxLife: b.isMajorBoss ? 13.0 : 10.0,
+      tickTimer: 0.75,
+      bornTime: nowTime,
+      owner: b
+    });
+  }
+}
+
+function enterBossPhaseTransition(nctx, b, nextPhase) {
+  if (!b || b.dead || isBossInvulnerable(b)) return false;
+  const director = getSquadDirector(nctx);
+
+  // Cleanly interrupt any active windup, leap, charge, or stagger immediately so phases can NEVER be skipped!
+  if ((b.z || 0) > 0) {
+    b.z = 0;
+    resolveArenaBoundsAndPillars(b, nctx.arena);
   }
   b._deferredPhaseBurstOpts = null;
-  const director = getSquadDirector(nctx);
   b.unblockableMove = false;
   b.parryable = false;
   b.isBullCharging = false;
-  if (b.aiState === 'stagger') {
-    b.aiState = 'stalk';
-    b.staggerTimer = 0;
-    b.attackCooldown = Math.max(b.attackCooldown || 0, 0.5);
-    director.releaseAttackToken(b);
-  }
-  b.staggerImmuneTimer = Math.max(b.staggerImmuneTimer || 0, opts.staggerImmune ?? 1.5);
-  b.hurtFlash = Math.max(b.hurtFlash || 0, 0.14);
+  b.telegraphLocked = false;
+  b.chainsLeft = 0;
+  b.smashChainsLeft = 0;
+  b.vx = 0;
+  b.vy = 0;
+  b.steerVx = 0;
+  b.steerVy = 0;
+  b.punishTimer = 0;
+  b.staggerTimer = 0;
+  b.pendingAttack = '';
+  b.aiState = 'stalk';
+  b.aiTimer = 0;
+  b.patternStep = 0;
+  director.releaseAttackToken(b);
 
+  const dur = b.isMajorBoss ? BOSS_INVULN_DURATION : WARDEN_INVULN_DURATION;
+  b.pendingPhase = nextPhase;
+  b.invulnerable = true;
+  b.invulnTimer = dur;
+  b.invulnMaxTimer = dur;
+  b.phaseRoarTimer = dur;
+  b.enraged = true;
+  b.staggerImmuneTimer = Math.max(b.staggerImmuneTimer || 0, dur + 1.2);
+  b.hurtFlash = Math.max(b.hurtFlash || 0, 0.20);
+  b.minionSummonCooldown = 16.0;
+
+  // Knock back point-blank attackers when the ward barrier slams up
   for (const p of getLivingPlayers(nctx)) {
     const pd = Math.hypot(p.x - b.x, p.y - b.y);
-    if (pd < 135 && pd > 1) {
+    if (pd < 165 && pd > 1) {
       const pa = Math.atan2(p.y - b.y, p.x - b.x);
-      if (typeof p.vx === 'number') p.vx += Math.cos(pa) * 280;
-      if (typeof p.vy === 'number') p.vy += Math.sin(pa) * 280;
+      if (typeof p.vx === 'number') p.vx += Math.cos(pa) * 320;
+      if (typeof p.vy === 'number') p.vy += Math.sin(pa) * 320;
     }
   }
 
-  const col = opts.color || '#e02443';
+  const col = nextPhase >= 4 ? '#f4cc7a' : nextPhase === 3 ? '#c79bff' : '#e02443';
+  nctx.sfx?.bossPhaseChange?.();
   nctx.sfx?.bloodSweep?.();
-  nctx.addShake(opts.shake ?? 5.5);
-  nctx.spawnPixels(b.x, b.y - 16, 16, col, 210);
+  nctx.addShake(nextPhase >= 3 ? 6.2 : 5.5);
+  nctx.spawnPixels(b.x, b.y - 16, 20, col, 225);
+  nctx.spawnPixels(b.x, b.y - 16, 10, '#d0c8cc', 180);
   nctx.state.shockwaves.push({
     x: b.x,
     y: b.y,
-    r: 22,
-    curR: 22,
-    maxR: opts.maxR || 205,
+    r: 24,
+    curR: 24,
+    maxR: nextPhase >= 3 ? 250 : 215,
     color: col,
     width: 3,
-    life: 0.40,
-    maxLife: 0.40,
+    life: 0.46,
+    maxLife: 0.46,
     friendly: true
   });
+
+  spawnPhaseTransitionHazards(nctx, b, nextPhase);
+
+  if (b.isMajorBoss) {
+    summonBossMinionWave(nctx, b, nextPhase);
+  }
+  return true;
+}
+
+function completeBossPhaseTransition(nctx, b) {
+  if (!b || b.dead) return;
+  const nextPhase = Math.max((b.phase || 1) + 1, b.pendingPhase || (b.phase || 1) + 1);
+  b.phase = Math.min(b.maxPhases || 3, nextPhase);
+  b.pendingPhase = 0;
+  b.invulnerable = false;
+  b.invulnTimer = 0;
+  b.phaseRoarTimer = 0;
+  b.enraged = true;
+  b.patternStep = 0;
+  b.attackCooldown = 0.32;
+
+  if (b.isMajorBoss) {
+    const speedStep = b.type === 'boss_sovereign' ? 0.08 : 0.10;
+    b.phaseSpeedMult = Math.max(b.phaseSpeedMult || 1, 1 + (b.phase - 1) * speedStep);
+    if (b.enrageSpeed) {
+      b.enrageSpeed = Math.round((ARCHETYPE_DEFS[b.type]?.speed || b.baseSpeed) * b.phaseSpeedMult);
+    }
+    // Ward-shatter RotMG radial ring burst announcing the new phase!
+    const ringCount = b.phase >= 4 ? 16 : b.phase === 3 ? 14 : 12;
+    const baseAng = ((b._patternSeed || 0) % 100) * 0.0628 + b.phase * 0.4;
+    emitBulletRing(nctx.state.projectiles, b, b.x, b.y, {
+      count: ringCount,
+      baseAngle: baseAng,
+      speed: 225 + b.phase * 14,
+      heavySpeed: 205 + b.phase * 12,
+      damage: 24,
+      heavyDamage: 38,
+      heavyEvery: 2,
+      heavyParity: b.phase % 2
+    });
+  } else {
+    b.phaseSpeedMult = Math.max(b.phaseSpeedMult || 1, 1.10);
+  }
+
+  b.speed = computeEffectiveEnemySpeed(b, Boolean(b.chanterTethered));
+  nctx.sfx?.shieldBreak?.();
+  nctx.spawnPixels(b.x, b.y - 14, 16, '#f8f4f4', 210);
+  if (b.type === 'boss_sovereign') {
+    updateSovereignOrbitingMoons(b, 0);
+  }
+}
+
+export function checkAndTriggerBossPhaseTransition(ctx, enemy) {
+  if (!enemy || enemy.dead || !enemy.isBoss || !(enemy.maxHp > 0)) return false;
+  if (isBossInvulnerable(enemy)) return false;
+  const nctx = normalizeCtx(ctx);
+  if (!Array.isArray(enemy.phaseThresholdHps) || enemy.phaseThresholdHps.length === 0) {
+    enemy.phaseThresholdHps = computeBossThresholdHps(enemy.maxHp, enemy.type);
+    enemy.maxPhases = enemy.phaseThresholdHps.length + 1;
+  }
+  const floorHp = getCurrentBossPhaseFloorHp(enemy);
+  if (floorHp > 0 && enemy.hp <= floorHp && (enemy.phase || 1) < (enemy.maxPhases || 1)) {
+    enemy.hp = floorHp;
+    return enterBossPhaseTransition(nctx, enemy, (enemy.phase || 1) + 1);
+  }
+  return false;
+}
+
+function computeBossWallGapSlot(b, slots, subWave = 0) {
+  const margin = 2;
+  const usable = Math.max(1, slots - margin * 2);
+  const h = Math.abs(
+    Math.imul((b._patternSeed || 17) ^ ((b.moveCounter || 1) * 131 + subWave * 977 + (b.phase || 1) * 37), 0x45d9f3b)
+  );
+  return margin + (h % usable);
+}
+
+function tickBossStalkAimedBurst(nctx, director, b, target, dt, baseCooldown = 2.4) {
+  if (!target || (b.phase || 1) < 2) return;
+  b._stalkBurstTimer = (b._stalkBurstTimer ?? baseCooldown * 0.7) - dt;
+  if ((b._stalkBurstShotsLeft || 0) > 0) {
+    b._stalkBurstStepTimer = (b._stalkBurstStepTimer || 0) - dt;
+    if (b._stalkBurstStepTimer <= 0) {
+      b._stalkBurstStepTimer = 0.11;
+      b._stalkBurstShotsLeft--;
+      const pred = director.predictTargetPos(target, 0.18, nctx.arena, 38);
+      const aimAng = Math.atan2(pred.y - b.y, pred.x - b.x);
+      const isLastHeavy = b._stalkBurstShotsLeft === 0 && (b.phase || 1) >= 3;
+      emitAimedBurstPellet(nctx.state.projectiles, b, b.x, b.y, aimAng, {
+        speed: isLastHeavy ? 330 : 355,
+        damage: isLastHeavy ? 36 : 22,
+        effect: isLastHeavy ? (b.type === 'boss_sovereign' ? 'slow' : 'damage') : 'parryable',
+        moveType: 'accelerating'
+      });
+      nctx.sfx?.slash?.(1, 1.15);
+    }
+    return;
+  }
+  if (b._stalkBurstTimer <= 0) {
+    b._stalkBurstTimer = (b.phase || 1) >= 3 ? baseCooldown * 0.78 : baseCooldown;
+    b._stalkBurstShotsLeft = (b.phase || 1) >= 3 ? 4 : 3;
+    b._stalkBurstStepTimer = 0.02;
+  }
 }
 
 function spawnCoopShockwave(
@@ -6052,8 +7224,36 @@ function isAnotherBossInOneShot(nctx, selfBoss) {
 
 function pickBossMove(b, normalMoves, oneShotMove = null, forceMove = null, nctx = null) {
   b.moveCounter = (b.moveCounter || 0) + 1;
+  const phase = b.phase || (b.enraged ? 2 : 1);
+  const patternMap = BOSS_PATTERNS[b.type];
+  const allowedSet = new Set(normalMoves);
+  if (oneShotMove) allowedSet.add(oneShotMove);
+
+  // Follow fixed learnable rotating pattern schedule when defined for this boss/warden
+  if (patternMap) {
+    const seq = patternMap[phase] || patternMap[2] || patternMap[1];
+    if (Array.isArray(seq) && seq.length > 0) {
+      if (forceMove && b.moveCounter === 1 && allowedSet.has(forceMove)) {
+        b.lastMove = forceMove;
+        return forceMove;
+      }
+      for (let attempt = 0; attempt < seq.length; attempt++) {
+        const idx = ((b.patternStep || 0) + attempt) % seq.length;
+        const candidate = seq[idx];
+        if (!allowedSet.has(candidate)) continue;
+        if (BOSS_ONESHOT_MOVES.has(candidate) && nctx && isAnotherBossInOneShot(nctx, b)) {
+          continue;
+        }
+        b.patternStep = (idx + 1) % seq.length;
+        b.lastMove = candidate;
+        return candidate;
+      }
+    }
+  }
+
+  // Fallback (e.g., boss_sovereign dynamic pools): deterministic fixed rotation instead of random
   if (oneShotMove) {
-    const cadence = b.enraged || (b.phase || 1) >= 2 ? 3 : 4;
+    const cadence = phase >= 2 ? 3 : 4;
     const dueNow = Boolean(b._oneShotDeferred || b.moveCounter % cadence === 0);
     if (dueNow && b.lastMove !== oneShotMove) {
       if (nctx && isAnotherBossInOneShot(nctx, b)) {
@@ -6069,9 +7269,9 @@ function pickBossMove(b, normalMoves, oneShotMove = null, forceMove = null, nctx
     b.lastMove = forceMove;
     return forceMove;
   }
-  const filtered = normalMoves.filter((m) => m !== b.lastMove);
-  const pool = filtered.length > 0 ? filtered : normalMoves;
-  const pick = pool[(b.moveCounter + Math.floor(rand(0, pool.length))) % pool.length];
+  const idx = (b.patternStep || 0) % normalMoves.length;
+  b.patternStep = (idx + 1) % normalMoves.length;
+  const pick = normalMoves[idx];
   b.lastMove = pick;
   return pick;
 }
@@ -6176,31 +7376,66 @@ function warpBossToSpot(nctx, b, rawDestX, rawDestY, trailColorA = '#ff4f6d', tr
   nctx.sfx?.blink?.();
 }
 
+function drawBulletWallTelegraph(g, ox, oy, angle, slots, spacing, prog, isLocked) {
+  const nx = -Math.sin(angle);
+  const ny = Math.cos(angle);
+  const halfSpan = ((slots - 1) * spacing) * 0.5;
+  const x0 = Math.round(ox - nx * halfSpan);
+  const y0 = Math.round(oy - ny * halfSpan);
+  const x1 = Math.round(ox + nx * halfSpan);
+  const y1 = Math.round(oy + ny * halfSpan);
+  g.save();
+  g.strokeStyle = '#09070b';
+  g.lineWidth = 4;
+  g.beginPath();
+  g.moveTo(x0, y0);
+  g.lineTo(x1, y1);
+  g.stroke();
+  if (!isLocked) g.setLineDash([6, 4]);
+  g.strokeStyle = isLocked ? '#ffe28a' : '#ff9836';
+  g.lineWidth = 2;
+  g.beginPath();
+  g.moveTo(x0, y0);
+  g.lineTo(x1, y1);
+  g.stroke();
+  // Short pixel march arrows showing wall travel direction
+  g.setLineDash([]);
+  const arrowLen = Math.round(28 + 26 * prog);
+  for (const frac of [-0.65, 0, 0.65]) {
+    const ax = Math.round(ox + nx * halfSpan * frac);
+    const ay = Math.round(oy + ny * halfSpan * frac);
+    const bx = Math.round(ax + Math.cos(angle) * arrowLen);
+    const by = Math.round(ay + Math.sin(angle) * arrowLen);
+    g.strokeStyle = isLocked ? '#ffe28a' : 'rgba(255, 152, 54, 0.72)';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(ax, ay);
+    g.lineTo(bx, by);
+    g.stroke();
+    g.fillStyle = '#09070b';
+    g.fillRect(bx - 3, by - 3, 6, 6);
+    g.fillStyle = isLocked ? '#fff4d6' : '#ff9836';
+    g.fillRect(bx - 2, by - 2, 4, 4);
+  }
+  g.restore();
+}
+
 // ============================================================================
-// 11D. 5 MAJOR ACT BOSSES (FULL CO-OP players[] + 300-450MS FROZEN LOCKS)
+// 11D. 5 MAJOR ACT BOSSES — ROTMG MULTI-PHASE BULLET-HELL & SIGNATURE KITS
 // ============================================================================
 
-// 1. THE IRON WARDEN (boss_warden, baseHp: 720)
-//    - Bull-Charge Chain (50 HP Amber OBB 248x52px, lockDuration: 0.38s, perp 25 HP orbs, -48 / 2.0s pillar crash)
-//    - Bastion Shield-Wall Rotating Curtain (6-7 spoke 45 HP Amber / 25 HP Crimson spiral)
-//    - Colossus Shockwave Slam (50 HP 92px inner slam + 45 HP expanding Amber shockwave)
-//    - 100-HP One-Shot: COLOSSUS EARTHSHATTER CROSS (windup: 0.86s, lockDuration: 0.42s, 4x 960x64px + 46px center)
+// 1. THE IRON WARDEN (boss_warden, Wave 10, 3 Phases: 100% -> 66% -> 33% -> 0%)
+//    - Signature rotating behaviors: Colossus Slam + Ring/Shotgun, Bull-Charge Chain + Buckshot,
+//      Bastion Shield-Wall Spiral + Slow Big Dread-Orbs, Advancing Bastion Wall-with-Gaps (P2+), Earthshatter Cross (P2+)
 const bossWardenHandler = {
   init(_nctx, b) {
     b.bullCharger = true;
-    b.enrageSpeed = 178;
+    b.enrageSpeed = 172;
   },
   update(nctx, b, dt, director) {
-    if (!b.enraged && b.hp <= b.maxHp * 0.5) {
-      b.enraged = true;
-      nctx.sfx?.bossPhaseChange?.();
-      b.enrageSpeed = 178;
-      b.speed = 178;
-      triggerBossPhaseBurst(nctx, b, { color: '#e02443', maxR: 205, staggerImmune: 1.4 });
-    }
-
     if (handleCommonStaggerAndRecover(director, b, dt, 'stalk')) return;
 
+    const phase = b.phase || 1;
     const target = selectBossTarget(nctx, director, b);
 
     if (b.aiState === 'stalk') {
@@ -6212,25 +7447,29 @@ const bossWardenHandler = {
       const toTarget = Math.atan2(dy, dx);
       b.facing = dx >= 0 ? 1 : -1;
 
+      tickBossStalkAimedBurst(nctx, director, b, target, dt, 2.5);
+
       if (b.attackCooldown <= 0) {
+        const normalPool = phase >= 2 ? ['wall', 'charge', 'curtain', 'slam'] : ['slam', 'charge', 'curtain'];
+        const oneShot = phase >= 2 ? 'cataclysm' : null;
         if (!b.pendingAttack) {
           b.pendingAttack = pickBossMove(
             b,
-            ['charge', 'curtain', 'slam'],
-            'cataclysm',
-            dist > 265 ? 'charge' : null,
+            normalPool,
+            oneShot,
+            dist > 280 ? 'charge' : null,
             nctx
           );
         }
         let pick = b.pendingAttack;
         if (BOSS_ONESHOT_MOVES.has(pick) && isAnotherBossInOneShot(nctx, b)) {
           b._oneShotDeferred = true;
-          pick = pickBossMove(b, ['charge', 'curtain', 'slam'], null, null, nctx);
+          pick = pickBossMove(b, normalPool, null, null, nctx);
           b.pendingAttack = pick;
         }
-        const commitDist = pick === 'slam' ? 105 : pick === 'charge' ? 161 : Infinity;
+        const commitDist = pick === 'slam' ? 135 : pick === 'charge' ? 210 : Infinity;
         if (dist > commitDist) {
-          stepDirectApproach(nctx, b, target, commitDist, b.speed * 1.3, dt);
+          stepDirectApproach(nctx, b, target, commitDist, b.speed * 1.25, dt);
           return;
         }
 
@@ -6245,28 +7484,85 @@ const bossWardenHandler = {
           b.anchorX = b.x;
           b.anchorY = b.y;
           beginWindup(b, 0.86, 0.42);
+        } else if (pick === 'wall') {
+          nctx.sfx?.heavyWarn?.();
+          b.aiState = 'wall_windup';
+          b.strikeAngle = toTarget;
+          b.chainsLeft = phase >= 3 ? 3 : 2;
+          beginWindup(b, 0.56, 0.30);
         } else if (pick === 'charge') {
           nctx.sfx?.heavyWarn?.();
           b.aiState = 'charge_windup';
-          b.chainsLeft = b.enraged ? 3 : 2;
+          b.chainsLeft = phase >= 3 ? 3 : 2;
           b.strikeAngle = toTarget;
           b.chargeOriginX = b.x;
           b.chargeOriginY = b.y;
-          beginWindup(b, b.enraged ? 0.66 : 0.74, 0.38);
+          beginWindup(b, phase >= 2 ? 0.64 : 0.72, 0.36);
         } else if (pick === 'curtain') {
           nctx.sfx?.heavyWarn?.();
           b.aiState = 'curtain_act';
-          b.aiTimer = b.enraged ? 1.55 : 1.35;
-          b.curtainTick = 0.08;
+          b.aiTimer = phase >= 3 ? 1.80 : phase === 2 ? 1.60 : 1.40;
+          b.curtainTick = 0.06;
+          b.boltTick = 0;
           b.curtainAngle = toTarget;
         } else {
           nctx.sfx?.heavyWarn?.();
           b.aiState = 'slam_windup';
           b.strikeAngle = toTarget;
-          beginWindup(b, b.enraged ? 0.66 : 0.74, 0.38);
+          beginWindup(b, phase >= 2 ? 0.64 : 0.72, 0.36);
         }
       } else {
         stepTowardPoint(b, target.x, target.y, b.speed, dt, nctx.arena);
+      }
+    } else if (b.aiState === 'wall_windup') {
+      b.vx *= 0.55;
+      b.vy *= 0.55;
+      const lockState = updateWindupLock(b, dt, (_enemy, stepDt) => {
+        const curTarget = selectBossTarget(nctx, director, b);
+        if (!curTarget) return;
+        const desired = Math.atan2(curTarget.y - b.y, curTarget.x - b.x);
+        b.strikeAngle = rotateAngleToward(b.strikeAngle, desired, 3.2 * stepDt);
+        b.facing = Math.cos(b.strikeAngle) >= 0 ? 1 : -1;
+      });
+      if (lockState.finished) {
+        b.aiState = 'wall_act';
+        b.aiTimer = phase >= 3 ? 1.10 : 0.76;
+        b.boltTick = 0;
+        b.curtainTick = 0;
+      }
+    } else if (b.aiState === 'wall_act') {
+      b.aiTimer -= dt;
+      b.curtainTick -= dt;
+      if (b.curtainTick <= 0 && b.chainsLeft > 0) {
+        b.curtainTick = 0.42;
+        const waveIdx = (b.boltTick = (b.boltTick || 0) + 1);
+        b.chainsLeft--;
+        const slots = 11;
+        const gapSlot = computeBossWallGapSlot(b, slots, waveIdx);
+        emitBulletWallWithGaps(
+          nctx.state.projectiles,
+          b,
+          b.lockX ?? b.x,
+          b.lockY ?? b.y,
+          b.strikeAngle,
+          nctx.arena,
+          {
+            slots,
+            spacing: 48,
+            gapSlot,
+            gapWidthSlots: 2,
+            speed: phase >= 3 ? 230 : 210,
+            damage: 34
+          }
+        );
+        nctx.sfx?.bossSlam?.();
+        nctx.addShake(3.5);
+      }
+      if (b.aiTimer <= 0 && b.chainsLeft <= 0) {
+        director.releaseAttackToken(b);
+        b.aiState = 'recover';
+        b.aiTimer = 0.66;
+        b.attackCooldown = phase >= 3 ? 0.50 : 0.68;
       }
     } else if (b.aiState === 'charge_windup') {
       b.vx *= 0.6;
@@ -6304,20 +7600,10 @@ const bossWardenHandler = {
         b.boltTick = 0.10;
         for (const side of [-1, 1]) {
           const bang = b.strikeAngle + side * (Math.PI * 0.5);
-          nctx.state.projectiles.push({
-            kind: 'orb',
-            tier: 'standard',
-            friendly: false,
-            owner: b,
-            x: b.x + Math.cos(bang) * 20,
-            y: b.y + Math.sin(bang) * 20,
-            vx: Math.cos(bang) * 245,
-            vy: Math.sin(bang) * 245,
-            angle: bang,
-            radius: 10,
-            damage: 25,
-            life: 2.6,
-            maxLife: 2.6
+          emitAimedBurstPellet(nctx.state.projectiles, b, b.x, b.y, bang, {
+            speed: 245,
+            damage: 24,
+            subKind: 'boss_ring_spark'
           });
         }
       }
@@ -6338,22 +7624,32 @@ const bossWardenHandler = {
         b.isBullCharging = false;
         b.vx *= 0.25;
         b.vy *= 0.25;
+        const nextTgt = selectBossTarget(nctx, director, b);
+        const shotAng = nextTgt ? Math.atan2(nextTgt.y - b.y, nextTgt.x - b.x) : b.strikeAngle;
+        // RotMG Iron Buckshot Shotgun burst at charge stop!
+        emitShotgunFan(nctx.state.projectiles, b, b.x, b.y, shotAng, {
+          count: phase >= 3 ? 7 : 5,
+          spreadAngle: phase >= 3 ? 1.05 : 0.85,
+          speed: 305,
+          damage: 24,
+          heavyDamage: 38,
+          doubleRow: phase >= 3
+        });
         b.chainsLeft--;
         if (b.chainsLeft > 0) {
-          const nextTgt = selectBossTarget(nctx, director, b);
           if (nextTgt) {
-            b.strikeAngle = Math.atan2(nextTgt.y - b.y, nextTgt.x - b.x);
+            b.strikeAngle = shotAng;
             b.facing = Math.cos(b.strikeAngle) >= 0 ? 1 : -1;
           }
           b.aiState = 'charge_windup';
           b.chargeOriginX = b.x;
           b.chargeOriginY = b.y;
-          beginWindup(b, 0.60, 0.36);
+          beginWindup(b, 0.58, 0.34);
         } else {
           director.releaseAttackToken(b);
           b.aiState = 'recover';
-          b.aiTimer = 0.62;
-          b.attackCooldown = b.enraged ? 0.54 : 0.78;
+          b.aiTimer = 0.70;
+          b.attackCooldown = phase >= 3 ? 0.52 : 0.74;
         }
       }
     } else if (b.aiState === 'curtain_act') {
@@ -6362,27 +7658,36 @@ const bossWardenHandler = {
       if (target) b.facing = target.x >= b.x ? 1 : -1;
 
       if (b.curtainTick <= 0) {
-        b.curtainTick = b.enraged ? 0.24 : 0.28;
+        b.curtainTick = phase >= 3 ? 0.22 : phase === 2 ? 0.25 : 0.28;
         b.curtainAngle += 0.34;
+        b.boltTick = (b.boltTick || 0) + 1;
         nctx.sfx?.slash?.(1, 0.85);
-        const spokes = b.enraged ? 7 : 6;
-        for (let k = 0; k < spokes; k++) {
-          const ang = b.curtainAngle + (k * TAU) / spokes;
-          const isHeavySpoke = k % 2 === 0;
-          nctx.state.projectiles.push({
-            kind: isHeavySpoke ? 'boss_wave' : 'orb',
-            tier: isHeavySpoke ? 'heavy' : 'standard',
-            friendly: false,
-            owner: b,
-            x: b.x + Math.cos(ang) * 28,
-            y: b.y + Math.sin(ang) * 28,
-            vx: Math.cos(ang) * (isHeavySpoke ? 250 : 285),
-            vy: Math.sin(ang) * (isHeavySpoke ? 250 : 285),
-            angle: ang,
-            radius: isHeavySpoke ? 13 : 10,
-            damage: isHeavySpoke ? 45 : 25,
-            life: 3.0,
-            maxLife: 3.0
+        const spokes = phase >= 3 ? 7 : 6;
+        emitSpiralStep(nctx.state.projectiles, b, b.x, b.y, {
+          arms: spokes,
+          angle: b.curtainAngle,
+          speed: 255,
+          damage: b.boltTick % 2 === 0 ? 32 : 24,
+          effect: b.boltTick % 2 === 0 ? 'damage' : 'parryable',
+          curveRate: phase >= 2 ? 0.22 : 0.12,
+          dualCounter: phase >= 3,
+          counterSpeed: 220,
+          counterDamage: 36,
+          counterEffect: 'damage'
+        });
+        // Periodic Slow Big Iron Splitting Dread-Orb pushing players off stationary spots!
+        if (b.boltTick === 1 || (phase >= 2 && b.boltTick === 4)) {
+          const aimAng = target ? Math.atan2(target.y - b.y, target.x - b.x) : b.curtainAngle;
+          emitSlowBigOrbs(nctx.state.projectiles, b, b.x, b.y, aimAng, {
+            count: phase >= 3 ? 3 : phase === 2 ? 2 : 1,
+            spreadAngle: 0.78,
+            speed: 138,
+            damage: 48,
+            effect: 'damage',
+            splitCount: phase >= 2 ? 4 : 0,
+            splitTime: 1.45,
+            splitChildDamage: 18,
+            splitChildEffect: 'parryable'
           });
         }
       }
@@ -6390,15 +7695,18 @@ const bossWardenHandler = {
       if (b.aiTimer <= 0) {
         director.releaseAttackToken(b);
         b.aiState = 'recover';
-        b.aiTimer = 0.55;
-        b.attackCooldown = b.enraged ? 0.54 : 0.78;
+        b.aiTimer = 0.62;
+        b.attackCooldown = phase >= 3 ? 0.52 : 0.74;
       }
     } else if (b.aiState === 'slam_windup') {
       b.vx *= 0.6;
       b.vy *= 0.6;
       const lockState = updateWindupLock(b, dt, () => {
         const curTarget = selectBossTarget(nctx, director, b);
-        if (curTarget) b.facing = curTarget.x >= b.x ? 1 : -1;
+        if (curTarget) {
+          b.strikeAngle = Math.atan2(curTarget.y - b.y, curTarget.x - b.x);
+          b.facing = curTarget.x >= b.x ? 1 : -1;
+        }
       });
       b.parryable = b.aiTimer <= 0.24;
 
@@ -6415,11 +7723,31 @@ const bossWardenHandler = {
           b.lockX,
           b.lockY,
           30,
-          b.enraged ? 235 : 195,
-          45,
+          phase >= 2 ? 235 : 195,
+          42,
           '#ff9836',
           0.50
         );
+        // RotMG Expanding Bullet Ring + Close Shotgun Fan on Colossus Slam!
+        emitBulletRing(nctx.state.projectiles, b, b.lockX, b.lockY, {
+          count: phase >= 3 ? 16 : phase === 2 ? 14 : 12,
+          baseAngle: b.strikeAngle,
+          speed: 235,
+          heavySpeed: 210,
+          damage: 24,
+          heavyDamage: 38,
+          heavyEvery: 2
+        });
+        if (phase >= 2) {
+          emitShotgunFan(nctx.state.projectiles, b, b.lockX, b.lockY, b.strikeAngle, {
+            count: phase >= 3 ? 7 : 5,
+            spreadAngle: 0.92,
+            speed: 315,
+            damage: 25,
+            heavyDamage: 40,
+            heavyCrescent: true
+          });
+        }
       }
     } else if (b.aiState === 'slam_strike') {
       b.aiTimer -= dt;
@@ -6438,8 +7766,8 @@ const bossWardenHandler = {
         b.parryable = false;
         director.releaseAttackToken(b);
         b.aiState = 'recover';
-        b.aiTimer = 0.62;
-        b.attackCooldown = b.enraged ? 0.54 : 0.78;
+        b.aiTimer = 0.68;
+        b.attackCooldown = phase >= 3 ? 0.54 : 0.76;
       }
     } else if (b.aiState === 'cataclysm_windup') {
       b.vx = 0;
@@ -6448,7 +7776,7 @@ const bossWardenHandler = {
         const curTarget = selectBossTarget(nctx, director, b);
         if (curTarget) {
           const desired = Math.atan2(curTarget.y - b.y, curTarget.x - b.x);
-          b.strikeAngle = rotateAngleToward(b.strikeAngle, desired, 2.8 * stepDt);
+          b.strikeAngle = rotateAngleToward(b.strikeAngle, desired, 2.2 * stepDt);
           b.facing = curTarget.x >= b.x ? 1 : -1;
         }
         b.anchorX = b.x;
@@ -6475,6 +7803,23 @@ const bossWardenHandler = {
           }
         }
 
+        // 4 Diagonal Unparryable White/Gold Dread-Orbs splitting the safe quadrants!
+        emitSlowBigOrbs(
+          nctx.state.projectiles,
+          b,
+          b.anchorX,
+          b.anchorY,
+          b.strikeAngle + Math.PI * 0.25,
+          {
+            count: 4,
+            radial: true,
+            speed: 132,
+            damage: 50,
+            effect: 'unparryable',
+            unblockable: true
+          }
+        );
+
         tryHitPlayersInShape(
           nctx,
           b,
@@ -6500,8 +7845,8 @@ const bossWardenHandler = {
 
         director.releaseAttackToken(b);
         b.aiState = 'recover';
-        b.aiTimer = 0.82;
-        b.attackCooldown = b.enraged ? 0.58 : 0.82;
+        b.aiTimer = 0.86;
+        b.attackCooldown = phase >= 3 ? 0.56 : 0.78;
       }
     }
   },
@@ -6524,7 +7869,10 @@ const bossWardenHandler = {
       }
     }
 
-    if (b.aiState === 'charge_windup') {
+    if (b.aiState === 'wall_windup') {
+      const { prog, isLocked, ox, oy } = getWindupTelegraphMeta(b);
+      drawBulletWallTelegraph(g, ox, oy, b.strikeAngle, 11, 48, prog, isLocked);
+    } else if (b.aiState === 'charge_windup') {
       const { prog, isLocked, isParryNow, ox, oy } = getWindupTelegraphMeta(b);
       drawAmberDoubleObbTelegraph(g, ox, oy, b.strikeAngle, 248, 26, prog, isLocked, isParryNow);
     } else if (b.aiState === 'slam_windup') {
@@ -6536,7 +7884,7 @@ const bossWardenHandler = {
         92,
         prog,
         isLocked,
-        b.enraged ? 235 : 195
+        (b.phase || 1) >= 2 ? 235 : 195
       );
     } else if (b.aiState === 'cataclysm_windup') {
       const { prog, isLocked } = getWindupTelegraphMeta(b);
@@ -6569,11 +7917,9 @@ const bossWardenHandler = {
   }
 };
 
-// 2. THE BLOOD ARCHON (boss_archon, baseHp: 860)
-//    - 4-Arm Double-Spiral Blood Curtain (warp near optimal anchor + 22 HP curving crimson / 45 HP heavy amber)
-//    - Sanguine Judgment Fan (lockDuration: 0.36s, 3 or 5 crescent waves w/ 50 HP Amber center + 25 HP Crimson outer)
-//    - Cinder-Sun Ring Mortars (lockDuration: 0.36s, 4-5 45 HP mortars distributed across living players)
-//    - 100-HP One-Shot: ECLIPSE JUDGMENT LASER CORRIDORS (windup: 0.88s, lockDuration: 0.44s, 2200x76px + cross enraged)
+// 2. THE BLOOD ARCHON (boss_archon, Wave 20, 3 Phases: 100% -> 66% -> 33% -> 0%)
+//    - Signature rotating behaviors: Anchor Hex-Sigil Spiral + Ring pulses, Sanguine Crescent Shotgun + Slow Big Orb,
+//      Cinder-Sun Mortar Rain + Predictive Aimed Bursts, Cathedral Bullet Walls-with-Gaps (P2+), Eclipse Judgment (P2+)
 function pickOptimalArchonAnchor(nctx, target) {
   const arena = nctx.arena;
   const spots = [
@@ -6596,16 +7942,9 @@ const bossArchonHandler = {
     b.mortarTargets = [];
   },
   update(nctx, b, dt, director) {
-    if (!b.enraged && b.hp <= b.maxHp * 0.5) {
-      b.enraged = true;
-      nctx.sfx?.bossPhaseChange?.();
-      b.enrageSpeed = 166;
-      b.speed = 166;
-      triggerBossPhaseBurst(nctx, b, { color: '#e02443', maxR: 205, staggerImmune: 1.4 });
-    }
-
     if (handleCommonStaggerAndRecover(director, b, dt, 'stalk')) return;
 
+    const phase = b.phase || 1;
     const target = selectBossTarget(nctx, director, b);
 
     if (b.aiState === 'stalk') {
@@ -6625,9 +7964,32 @@ const bossArchonHandler = {
       const len = Math.hypot(mx, my) || 1;
       moveAndSlideEntity(b, (mx / len) * b.speed * dt, (my / len) * b.speed * dt, nctx.arena);
 
+      // Archon fires aimed blood-bolt bursts even in Phase 1 while kiting!
+      b._archonBurstTimer = (b._archonBurstTimer ?? 1.45) - dt;
+      if ((b._archonBurstLeft || 0) > 0) {
+        b._archonBurstStep = (b._archonBurstStep || 0) - dt;
+        if (b._archonBurstStep <= 0) {
+          b._archonBurstStep = 0.11;
+          b._archonBurstLeft--;
+          const pred = director.predictTargetPos(target, 0.20, nctx.arena, 38);
+          const aimAng = Math.atan2(pred.y - b.y, pred.x - b.x);
+          emitAimedBurstPellet(nctx.state.projectiles, b, b.x, b.y, aimAng, {
+            speed: 350,
+            damage: b._archonBurstLeft === 0 && phase >= 2 ? 32 : 23,
+            effect: b._archonBurstLeft === 0 && phase >= 2 ? 'damage' : 'parryable',
+            moveType: 'accelerating'
+          });
+        }
+      } else if (b._archonBurstTimer <= 0) {
+        b._archonBurstTimer = phase >= 3 ? 1.55 : phase === 2 ? 1.85 : 2.15;
+        b._archonBurstLeft = phase >= 3 ? 5 : phase === 2 ? 4 : 3;
+        b._archonBurstStep = 0.02;
+      }
+
       if (b.attackCooldown <= 0) {
         director.requestAttackToken(nctx, b, 1.5, true);
-        const pick = pickBossMove(b, ['spiral', 'fan', 'rain'], 'judgment', null, nctx);
+        const normalPool = phase >= 2 ? ['wall', 'fan', 'spiral', 'rain'] : ['spiral', 'fan', 'rain'];
+        const pick = pickBossMove(b, normalPool, phase >= 2 ? 'judgment' : null, null, nctx);
 
         if (pick === 'spiral' || pick === 'judgment') {
           const spot = pickOptimalArchonAnchor(nctx, target);
@@ -6652,17 +8014,23 @@ const bossArchonHandler = {
             beginWindup(b, 0.88, 0.44);
           } else {
             b.aiState = 'spiral_act';
-            b.aiTimer = b.enraged ? 1.75 : 1.50;
-            b.curtainTick = 0.08;
+            b.aiTimer = phase >= 3 ? 1.85 : phase === 2 ? 1.68 : 1.50;
+            b.curtainTick = 0.06;
             b.boltTick = 0;
             b.curtainAngle = freshAng;
           }
+        } else if (pick === 'wall') {
+          nctx.sfx?.heavyWarn?.();
+          b.aiState = 'wall_windup';
+          b.strikeAngle = toTarget;
+          b.chainsLeft = phase >= 3 ? 3 : 2;
+          beginWindup(b, 0.56, 0.30);
         } else if (pick === 'fan') {
           nctx.sfx?.heavyWarn?.();
           b.aiState = 'beam_windup';
-          b.beamCount = b.enraged ? 5 : 3;
+          b.beamCount = phase >= 3 ? 7 : 5;
           b.strikeAngle = toTarget;
-          beginWindup(b, b.enraged ? 0.66 : 0.74, 0.36);
+          beginWindup(b, phase >= 2 ? 0.64 : 0.72, 0.36);
         } else {
           nctx.sfx?.heavyWarn?.();
           b.aiState = 'rain_windup';
@@ -6671,12 +8039,62 @@ const bossArchonHandler = {
             nctx,
             director,
             b,
-            b.enraged ? 5 : 4,
+            phase >= 2 ? 5 : 4,
             0.36,
             96
           );
           beginWindup(b, 0.68, 0.36);
         }
+      }
+    } else if (b.aiState === 'wall_windup') {
+      b.vx *= 0.6;
+      b.vy *= 0.6;
+      const lockState = updateWindupLock(b, dt, (_enemy, stepDt) => {
+        const curTarget = selectBossTarget(nctx, director, b);
+        if (!curTarget) return;
+        const desired = Math.atan2(curTarget.y - b.y, curTarget.x - b.x);
+        b.strikeAngle = rotateAngleToward(b.strikeAngle, desired, 3.4 * stepDt);
+        b.facing = Math.cos(b.strikeAngle) >= 0 ? 1 : -1;
+      });
+      if (lockState.finished) {
+        b.aiState = 'wall_act';
+        b.aiTimer = phase >= 3 ? 1.05 : 0.74;
+        b.boltTick = 0;
+        b.curtainTick = 0;
+      }
+    } else if (b.aiState === 'wall_act') {
+      b.aiTimer -= dt;
+      b.curtainTick -= dt;
+      if (b.curtainTick <= 0 && b.chainsLeft > 0) {
+        b.curtainTick = 0.40;
+        const waveIdx = (b.boltTick = (b.boltTick || 0) + 1);
+        b.chainsLeft--;
+        const slots = 11;
+        const gapSlot = computeBossWallGapSlot(b, slots, waveIdx);
+        emitBulletWallWithGaps(
+          nctx.state.projectiles,
+          b,
+          b.lockX ?? b.x,
+          b.lockY ?? b.y,
+          b.strikeAngle,
+          nctx.arena,
+          {
+            slots,
+            spacing: 46,
+            gapSlot,
+            gapWidthSlots: 2,
+            speed: phase >= 3 ? 235 : 215,
+            damage: 34,
+            palette: 'crimson'
+          }
+        );
+        nctx.sfx?.slash?.(2, 0.92);
+      }
+      if (b.aiTimer <= 0 && b.chainsLeft <= 0) {
+        director.releaseAttackToken(b);
+        b.aiState = 'recover';
+        b.aiTimer = 0.64;
+        b.attackCooldown = phase >= 3 ? 0.50 : 0.70;
       }
     } else if (b.aiState === 'spiral_act') {
       b.aiTimer -= dt;
@@ -6684,27 +8102,31 @@ const bossArchonHandler = {
       if (target) b.facing = target.x >= b.x ? 1 : -1;
 
       if (b.curtainTick <= 0) {
-        b.curtainTick = b.enraged ? 0.16 : 0.19;
+        b.curtainTick = phase >= 3 ? 0.16 : 0.19;
         b.curtainAngle += 0.31;
-        b.boltTick = ((b.boltTick || 0) + 1) % 3;
-        const isAmberRing = b.boltTick === 0;
-        for (let k = 0; k < 4; k++) {
-          const ang = b.curtainAngle + (k * TAU) / 4;
-          nctx.state.projectiles.push({
-            kind: 'orb',
-            tier: isAmberRing ? 'heavy' : 'standard',
-            friendly: false,
-            owner: b,
-            x: b.x + Math.cos(ang) * 26,
-            y: b.y + Math.sin(ang) * 26,
-            vx: Math.cos(ang) * (isAmberRing ? 235 : 275),
-            vy: Math.sin(ang) * (isAmberRing ? 235 : 275),
-            angle: ang,
-            curveRate: isAmberRing ? 0 : 0.22,
-            radius: isAmberRing ? 12 : 10,
-            damage: isAmberRing ? 45 : 22,
-            life: 3.3,
-            maxLife: 3.3
+        b.boltTick = (b.boltTick || 0) + 1;
+        const isAmberRing = b.boltTick % 3 === 0;
+        emitSpiralStep(nctx.state.projectiles, b, b.x, b.y, {
+          arms: phase >= 3 ? 5 : 4,
+          angle: b.curtainAngle,
+          speed: isAmberRing ? 235 : 275,
+          damage: isAmberRing ? 38 : 22,
+          effect: isAmberRing ? 'slow' : 'parryable',
+          curveRate: isAmberRing ? 0.14 : 0.24,
+          dualCounter: phase >= 2 && b.boltTick % 2 === 0,
+          counterSpeed: 230,
+          counterDamage: 34,
+          counterEffect: 'damage'
+        });
+        if (b.boltTick === 4) {
+          emitBulletRing(nctx.state.projectiles, b, b.x, b.y, {
+            count: phase >= 3 ? 14 : 10,
+            baseAngle: b.curtainAngle + 0.2,
+            speed: 225,
+            damage: 23,
+            heavyEvery: 2,
+            heavyDamage: 36,
+            heavyEffect: 'damage'
           });
         }
       }
@@ -6712,8 +8134,8 @@ const bossArchonHandler = {
       if (b.aiTimer <= 0) {
         director.releaseAttackToken(b);
         b.aiState = 'recover';
-        b.aiTimer = 0.62;
-        b.attackCooldown = b.enraged ? 0.55 : 0.80;
+        b.aiTimer = 0.66;
+        b.attackCooldown = phase >= 3 ? 0.52 : 0.76;
       }
     } else if (b.aiState === 'beam_windup') {
       b.vx *= 0.6;
@@ -6731,37 +8153,38 @@ const bossArchonHandler = {
       if (lockState.finished) {
         b.parryable = false;
         nctx.sfx?.slash?.(3);
-        const count = b.beamCount || (b.enraged ? 5 : 3);
+        const count = b.beamCount || (phase >= 3 ? 7 : 5);
         const ox = b.lockX ?? b.x;
         const oy = b.lockY ?? b.y;
-        for (let k = 0; k < count; k++) {
-          const ang = b.strikeAngle + (k - (count - 1) / 2) * 0.28;
-          const isCenterHeavy = k === Math.floor(count / 2);
-          nctx.state.projectiles.push({
-            kind: 'boss_wave',
-            tier: isCenterHeavy ? 'heavy' : 'standard',
-            friendly: false,
-            owner: b,
-            x: ox + Math.cos(ang) * 28,
-            y: oy + Math.sin(ang) * 28,
-            vx: Math.cos(ang) * (isCenterHeavy ? 385 : 355),
-            vy: Math.sin(ang) * (isCenterHeavy ? 385 : 355),
-            angle: ang,
-            radius: 15,
-            damage: isCenterHeavy ? 50 : 25,
-            life: 2.7,
-            maxLife: 2.7
-          });
-        }
+        // RotMG Layered Crescent Shotgun + Slow Big Blood Dread-Orb!
+        emitShotgunFan(nctx.state.projectiles, b, ox, oy, b.strikeAngle, {
+          count,
+          spreadAngle: phase >= 3 ? 1.24 : 1.04,
+          speed: 350,
+          damage: 25,
+          heavyDamage: 46,
+          heavyCrescent: true,
+          doubleRow: phase >= 2
+        });
+        emitSlowBigOrbs(nctx.state.projectiles, b, ox, oy, b.strikeAngle, {
+          count: phase >= 2 ? 2 : 1,
+          spreadAngle: 0.58,
+          speed: 142,
+          damage: 48,
+          effect: 'slow',
+          shape: 'homing',
+          moveType: 'homing',
+          homingRate: 0.55
+        });
         director.releaseAttackToken(b);
         b.aiState = 'recover';
-        b.aiTimer = 0.58;
-        b.attackCooldown = b.enraged ? 0.55 : 0.80;
+        b.aiTimer = 0.62;
+        b.attackCooldown = phase >= 3 ? 0.54 : 0.78;
       }
     } else if (b.aiState === 'rain_windup') {
       b.vx *= 0.6;
       b.vy *= 0.6;
-      const count = b.enraged ? 5 : 4;
+      const count = phase >= 2 ? 5 : 4;
       const lockState = updateWindupLock(
         b,
         dt,
@@ -6816,12 +8239,26 @@ const bossArchonHandler = {
             droppedOnDeath: false
           });
         }
+        // Accompany mortar rain with an expanding sine-wave venom & parryable ring!
+        emitBulletRing(nctx.state.projectiles, b, b.x, b.y, {
+          count: phase >= 3 ? 14 : 10,
+          baseAngle: (b.moveCounter || 0) * 0.35,
+          speed: 220,
+          damage: 23,
+          heavyEvery: 2,
+          heavyDamage: 34,
+          heavyEffect: 'poison',
+          shape: 'wave',
+          moveType: 'sine',
+          sineAmp: 28,
+          sineFreq: 6.2
+        });
 
         nctx.sfx?.slash?.(1, 0.92);
         director.releaseAttackToken(b);
         b.aiState = 'recover';
-        b.aiTimer = 0.64;
-        b.attackCooldown = b.enraged ? 0.55 : 0.82;
+        b.aiTimer = 0.66;
+        b.attackCooldown = phase >= 3 ? 0.54 : 0.80;
       }
     } else if (b.aiState === 'judgment_windup') {
       b.vx = 0;
@@ -6830,7 +8267,7 @@ const bossArchonHandler = {
         const curTarget = selectBossTarget(nctx, director, b);
         if (curTarget) {
           const desired = Math.atan2(curTarget.y - b.y, curTarget.x - b.x);
-          b.strikeAngle = rotateAngleToward(b.strikeAngle, desired, 2.8 * stepDt);
+          b.strikeAngle = rotateAngleToward(b.strikeAngle, desired, 2.2 * stepDt);
           b.facing = curTarget.x >= b.x ? 1 : -1;
         }
         b.anchorX = b.x;
@@ -6844,7 +8281,7 @@ const bossArchonHandler = {
         nctx.sfx?.bloodSweep?.();
         nctx.addShake(6);
 
-        const axes = b.enraged
+        const axes = phase >= 3
           ? [b.strikeAngle, b.strikeAngle + Math.PI * 0.5]
           : [b.strikeAngle];
 
@@ -6859,6 +8296,22 @@ const bossArchonHandler = {
             );
           }
         }
+
+        emitSlowBigOrbs(
+          nctx.state.projectiles,
+          b,
+          b.anchorX,
+          b.anchorY,
+          b.strikeAngle + Math.PI * 0.25,
+          {
+            count: phase >= 3 ? 4 : 2,
+            radial: true,
+            speed: 135,
+            damage: 50,
+            effect: 'unparryable',
+            unblockable: true
+          }
+        );
 
         tryHitPlayersInShape(
           nctx,
@@ -6879,15 +8332,16 @@ const bossArchonHandler = {
 
         director.releaseAttackToken(b);
         b.aiState = 'recover';
-        b.aiTimer = 0.84;
-        b.attackCooldown = b.enraged ? 0.58 : 0.84;
+        b.aiTimer = 0.86;
+        b.attackCooldown = phase >= 3 ? 0.56 : 0.80;
       }
     }
   },
   drawTelegraph(nctx, b, g) {
     const time = nctx.state.time || 0;
+    const phase = b.phase || 1;
     if (b.oneShotFlashTimer > 0) {
-      const axes = b.enraged
+      const axes = phase >= 3
         ? [b.strikeAngle, b.strikeAngle + Math.PI * 0.5]
         : [b.strikeAngle];
       for (const axAng of axes) {
@@ -6895,14 +8349,17 @@ const bossArchonHandler = {
       }
     }
 
-    if (b.aiState === 'beam_windup') {
+    if (b.aiState === 'wall_windup') {
+      const { prog, isLocked, ox, oy } = getWindupTelegraphMeta(b);
+      drawBulletWallTelegraph(g, ox, oy, b.strikeAngle, 11, 46, prog, isLocked);
+    } else if (b.aiState === 'beam_windup') {
       const { isLocked, isParryNow, ox, oy } = getWindupTelegraphMeta(b);
-      const count = b.beamCount || (b.enraged ? 5 : 3);
+      const count = b.beamCount || (phase >= 3 ? 7 : 5);
       g.save();
       if (!isLocked) g.setLineDash([7, 5]);
       for (let k = 0; k < count; k++) {
         const isHeavyCenter = k === Math.floor(count / 2);
-        const ang = b.strikeAngle + (k - (count - 1) / 2) * 0.28;
+        const ang = b.strikeAngle + ((k - (count - 1) / 2) / Math.max(1, (count - 1) / 2)) * 0.52;
         g.strokeStyle =
           isParryNow && !isHeavyCenter
             ? '#7df4ff'
@@ -6927,7 +8384,7 @@ const bossArchonHandler = {
       const { prog, isLocked } = getWindupTelegraphMeta(b);
       const ax = isLocked ? b.anchorX : b.x;
       const ay = isLocked ? b.anchorY : b.y;
-      const axes = b.enraged
+      const axes = phase >= 3
         ? [b.strikeAngle, b.strikeAngle + Math.PI * 0.5]
         : [b.strikeAngle];
       for (const axAng of axes) {
@@ -6938,11 +8395,9 @@ const bossArchonHandler = {
   }
 };
 
-// 3. THE PALE TWIN-BLADE (boss_twinblade, baseHp: 960)
-//    - Chained Flank Blink Flurry (2-3 blinks across living players -> lockDuration: 0.32s 25 HP cone + 3-orb spread)
-//    - Counter-Rotating Diamond-Lattice Rings (lockDuration: 0.34s, CW 45 HP Amber + CCW 24 HP Crimson)
-//    - Razor Lance Dash (lockDuration: 0.36s, 55 HP high-speed Amber OBB 248x48px)
-//    - 100-HP One-Shot: CRIMSON X-GUILLOTINE + PERIMETER ENCLOSURE (windup: 0.88s, lockDuration: 0.43s)
+// 3. THE PALE TWIN-BLADE (boss_twinblade, Wave 30, 3 Phases: 100% -> 66% -> 33% -> 0%)
+//    - Signature rotating behaviors: Chained Flank-Blink Shotgun Flurry, Counter-Rotating Diamond-Lattice Rings,
+//      Razor Lance Dash + Slow Big Dread-Orbs, Scissor Bullet Walls-with-Gaps (P2+), Crimson X-Guillotine (P2+)
 function performTwinbladeFlankBlink(nctx, director, b) {
   const living = getLivingPlayers(nctx);
   let tgt = selectBossTarget(nctx, director, b);
@@ -6962,8 +8417,8 @@ function performTwinbladeFlankBlink(nctx, director, b) {
     warpBossToSpot(
       nctx,
       b,
-      tgt.x + Math.cos(behindAng) * 74,
-      tgt.y + Math.sin(behindAng) * 74,
+      tgt.x + Math.cos(behindAng) * 78,
+      tgt.y + Math.sin(behindAng) * 78,
       '#f2eadf',
       '#ff4f6d'
     );
@@ -6972,24 +8427,17 @@ function performTwinbladeFlankBlink(nctx, director, b) {
   }
 
   b.aiState = 'flurry_windup';
-  beginWindup(b, b.enraged ? 0.54 : 0.60, 0.32);
+  beginWindup(b, (b.phase || 1) >= 2 ? 0.54 : 0.60, 0.32);
 }
 
 const bossTwinbladeHandler = {
   init(_nctx, b) {
-    b.enrageSpeed = 232;
+    b.enrageSpeed = 228;
   },
   update(nctx, b, dt, director) {
-    if (!b.enraged && b.hp <= b.maxHp * 0.5) {
-      b.enraged = true;
-      nctx.sfx?.bossPhaseChange?.();
-      b.enrageSpeed = 232;
-      b.speed = 232;
-      triggerBossPhaseBurst(nctx, b, { color: '#e02443', maxR: 205, staggerImmune: 1.4 });
-    }
-
     if (handleCommonStaggerAndRecover(director, b, dt, 'stalk')) return;
 
+    const phase = b.phase || 1;
     const target = selectBossTarget(nctx, director, b);
 
     if (b.aiState === 'stalk') {
@@ -7008,19 +8456,28 @@ const bossTwinbladeHandler = {
         nctx.arena
       );
 
+      tickBossStalkAimedBurst(nctx, director, b, target, dt, 2.2);
+
       if (b.attackCooldown <= 0) {
+        const normalPool = phase >= 2 ? ['wall', 'flurry', 'lattice', 'xdash'] : ['flurry', 'lattice', 'xdash'];
         if (!b.pendingAttack) {
-          b.pendingAttack = pickBossMove(b, ['flurry', 'lattice', 'xdash'], 'guillotine', null, nctx);
+          b.pendingAttack = pickBossMove(
+            b,
+            normalPool,
+            phase >= 2 ? 'guillotine' : null,
+            null,
+            nctx
+          );
         }
         let pick = b.pendingAttack;
         if (BOSS_ONESHOT_MOVES.has(pick) && isAnotherBossInOneShot(nctx, b)) {
           b._oneShotDeferred = true;
-          pick = pickBossMove(b, ['flurry', 'lattice', 'xdash'], null, null, nctx);
+          pick = pickBossMove(b, normalPool, null, null, nctx);
           b.pendingAttack = pick;
         }
         const dist = Math.hypot(dx, dy);
-        if (pick === 'xdash' && dist > 161) {
-          stepDirectApproach(nctx, b, target, 161, b.speed * 1.15, dt);
+        if (pick === 'xdash' && dist > 190) {
+          stepDirectApproach(nctx, b, target, 190, b.speed * 1.15, dt);
           return;
         }
         b.pendingAttack = '';
@@ -7034,8 +8491,14 @@ const bossTwinbladeHandler = {
           b.anchorX = clamp(target.x, pad, nctx.arena.w - pad);
           b.anchorY = clamp(target.y, pad, nctx.arena.h - pad);
           beginWindup(b, 0.88, 0.43);
+        } else if (pick === 'wall') {
+          nctx.sfx?.heavyWarn?.();
+          b.aiState = 'wall_windup';
+          b.strikeAngle = toTarget;
+          b.chainsLeft = phase >= 3 ? 3 : 2;
+          beginWindup(b, 0.54, 0.30);
         } else if (pick === 'flurry') {
-          b.chainsLeft = b.enraged ? 3 : 2;
+          b.chainsLeft = phase >= 2 ? 3 : 2;
           performTwinbladeFlankBlink(nctx, director, b);
         } else if (pick === 'lattice') {
           nctx.sfx?.heavyWarn?.();
@@ -7048,8 +8511,59 @@ const bossTwinbladeHandler = {
           b.strikeAngle = toTarget;
           b.chargeOriginX = b.x;
           b.chargeOriginY = b.y;
-          beginWindup(b, b.enraged ? 0.62 : 0.68, 0.36);
+          beginWindup(b, phase >= 2 ? 0.60 : 0.66, 0.35);
         }
+      }
+    } else if (b.aiState === 'wall_windup') {
+      b.vx *= 0.6;
+      b.vy *= 0.6;
+      const lockState = updateWindupLock(b, dt, (_enemy, stepDt) => {
+        const curTarget = selectBossTarget(nctx, director, b);
+        if (!curTarget) return;
+        const desired = Math.atan2(curTarget.y - b.y, curTarget.x - b.x);
+        b.strikeAngle = rotateAngleToward(b.strikeAngle, desired, 3.6 * stepDt);
+        b.facing = Math.cos(b.strikeAngle) >= 0 ? 1 : -1;
+      });
+      if (lockState.finished) {
+        b.aiState = 'wall_act';
+        b.aiTimer = phase >= 3 ? 1.02 : 0.72;
+        b.boltTick = 0;
+        b.curtainTick = 0;
+      }
+    } else if (b.aiState === 'wall_act') {
+      b.aiTimer -= dt;
+      b.curtainTick -= dt;
+      if (b.curtainTick <= 0 && b.chainsLeft > 0) {
+        b.curtainTick = 0.38;
+        const waveIdx = (b.boltTick = (b.boltTick || 0) + 1);
+        b.chainsLeft--;
+        const slots = 11;
+        const gapSlot = computeBossWallGapSlot(b, slots, waveIdx);
+        // Angled Scissor Wall marching across the arena!
+        const scissorOff = (waveIdx % 2 === 0 ? 1 : -1) * 0.14;
+        emitBulletWallWithGaps(
+          nctx.state.projectiles,
+          b,
+          b.lockX ?? b.x,
+          b.lockY ?? b.y,
+          b.strikeAngle + scissorOff,
+          nctx.arena,
+          {
+            slots,
+            spacing: 46,
+            gapSlot,
+            gapWidthSlots: 2,
+            speed: phase >= 3 ? 245 : 225,
+            damage: 34
+          }
+        );
+        nctx.sfx?.slash?.(2, 1.2);
+      }
+      if (b.aiTimer <= 0 && b.chainsLeft <= 0) {
+        director.releaseAttackToken(b);
+        b.aiState = 'recover';
+        b.aiTimer = 0.62;
+        b.attackCooldown = phase >= 3 ? 0.48 : 0.68;
       }
     } else if (b.aiState === 'flurry_windup') {
       b.vx *= 0.6;
@@ -7067,30 +8581,21 @@ const bossTwinbladeHandler = {
         b.aiState = 'flurry_act';
         b.aiTimer = 0.18;
         b.parryable = true;
-        b.vx = Math.cos(b.strikeAngle) * 540;
-        b.vy = Math.sin(b.strikeAngle) * 540;
+        b.vx = Math.cos(b.strikeAngle) * 520;
+        b.vy = Math.sin(b.strikeAngle) * 520;
         nctx.sfx?.slash?.(2, 1.25);
 
         const ox = b.lockX ?? b.x;
         const oy = b.lockY ?? b.y;
-        for (const off of [-0.36, 0, 0.36]) {
-          const ang = b.strikeAngle + off;
-          nctx.state.projectiles.push({
-            kind: 'orb',
-            tier: 'standard',
-            friendly: false,
-            owner: b,
-            x: ox + Math.cos(ang) * 24,
-            y: oy + Math.sin(ang) * 24,
-            vx: Math.cos(ang) * 320,
-            vy: Math.sin(ang) * 320,
-            angle: ang,
-            radius: 9,
-            damage: 22,
-            life: 2.2,
-            maxLife: 2.2
-          });
-        }
+        // Close-quarters RotMG Razor Shotgun!
+        emitShotgunFan(nctx.state.projectiles, b, ox, oy, b.strikeAngle, {
+          count: phase >= 2 ? 7 : 5,
+          spreadAngle: phase >= 2 ? 1.02 : 0.84,
+          speed: 310,
+          damage: 22,
+          heavyDamage: 35,
+          doubleRow: phase >= 3
+        });
       }
     } else if (b.aiState === 'flurry_act') {
       b.aiTimer -= dt;
@@ -7098,7 +8603,7 @@ const bossTwinbladeHandler = {
         tryHitPlayersInShape(
           nctx,
           b,
-          25,
+          28,
           { canParry: true, canShield: true, srcX: b.lockX, srcY: b.lockY },
           (p) =>
             isEntityInCone(p, b.lockX, b.lockY, b.strikeAngle, 118, 0.46) ||
@@ -7116,8 +8621,8 @@ const bossTwinbladeHandler = {
         } else {
           director.releaseAttackToken(b);
           b.aiState = 'recover';
-          b.aiTimer = 0.58;
-          b.attackCooldown = b.enraged ? 0.48 : 0.72;
+          b.aiTimer = 0.78;
+          b.attackCooldown = phase >= 3 ? 0.62 : 0.86;
         }
       }
     } else if (b.aiState === 'lattice_windup') {
@@ -7132,35 +8637,52 @@ const bossTwinbladeHandler = {
 
       if (lockState.finished) {
         nctx.sfx?.slash?.(3, 1.18);
-        const count = b.enraged ? 10 : 8;
+        const count = phase >= 3 ? 12 : phase === 2 ? 10 : 8;
         const ox = b.lockX ?? b.x;
         const oy = b.lockY ?? b.y;
-        for (const dir of [-1, 1]) {
-          const isAmber = dir > 0;
-          for (let k = 0; k < count; k++) {
-            const ang = b.strikeAngle + (k * TAU) / count + (isAmber ? Math.PI / count : 0);
-            nctx.state.projectiles.push({
-              kind: isAmber ? 'boss_wave' : 'orb',
-              tier: isAmber ? 'heavy' : 'standard',
-              friendly: false,
-              owner: b,
-              x: ox + Math.cos(ang) * 28,
-              y: oy + Math.sin(ang) * 28,
-              vx: Math.cos(ang) * (isAmber ? 255 : 290),
-              vy: Math.sin(ang) * (isAmber ? 255 : 290),
-              angle: ang,
-              curveRate: dir * 0.68,
-              radius: isAmber ? 13 : 10,
-              damage: isAmber ? 45 : 24,
-              life: 2.9,
-              maxLife: 2.9
-            });
-          }
+        // Counter-Rotating Diamond-Lattice Spirals + Returning Boomerang Blades!
+        emitBulletRing(nctx.state.projectiles, b, ox, oy, {
+          count,
+          baseAngle: b.strikeAngle + Math.PI / count,
+          speed: 250,
+          damage: 36,
+          tier: 'heavy',
+          effect: 'slow',
+          heavyEffect: 'slow',
+          shape: 'spiral',
+          curveRate: 0.66
+        });
+        emitBulletRing(nctx.state.projectiles, b, ox, oy, {
+          count,
+          baseAngle: b.strikeAngle,
+          speed: 285,
+          damage: 24,
+          tier: 'standard',
+          effect: 'parryable',
+          shape: 'spiral',
+          curveRate: -0.66
+        });
+        emitBoomerangVolley(nctx.state.projectiles, b, ox, oy, b.strikeAngle, {
+          count: phase >= 3 ? 4 : 2,
+          spreadAngle: 0.92,
+          speed: 340,
+          damage: 28,
+          effect: 'parryable',
+          boomerangTime: 0.82
+        });
+        if (phase >= 2) {
+          emitSlowBigOrbs(nctx.state.projectiles, b, ox, oy, b.strikeAngle, {
+            count: phase >= 3 ? 3 : 2,
+            spreadAngle: 0.85,
+            speed: 145,
+            damage: 48,
+            effect: 'damage'
+          });
         }
         director.releaseAttackToken(b);
         b.aiState = 'recover';
-        b.aiTimer = 0.62;
-        b.attackCooldown = b.enraged ? 0.48 : 0.74;
+        b.aiTimer = 0.66;
+        b.attackCooldown = phase >= 3 ? 0.48 : 0.72;
       }
     } else if (b.aiState === 'charge_windup') {
       b.vx *= 0.6;
@@ -7203,10 +8725,18 @@ const bossTwinbladeHandler = {
         b.parryable = false;
         b.vx *= 0.25;
         b.vy *= 0.25;
+        const curTarget = selectBossTarget(nctx, director, b);
+        const aimAng = curTarget ? Math.atan2(curTarget.y - b.y, curTarget.x - b.x) : b.strikeAngle;
+        emitSlowBigOrbs(nctx.state.projectiles, b, b.x, b.y, aimAng, {
+          count: phase >= 3 ? 2 : 1,
+          spreadAngle: 0.55,
+          speed: 148,
+          damage: 48
+        });
         director.releaseAttackToken(b);
         b.aiState = 'recover';
-        b.aiTimer = 0.58;
-        b.attackCooldown = b.enraged ? 0.48 : 0.74;
+        b.aiTimer = 0.62;
+        b.attackCooldown = phase >= 3 ? 0.48 : 0.72;
       }
     } else if (b.aiState === 'guillotine_windup') {
       b.vx *= 0.6;
@@ -7241,6 +8771,16 @@ const bossTwinbladeHandler = {
           }
         }
 
+        // 4 Cardinal Unparryable White/Gold Dread-Orbs bisecting the X-Guillotine safe lanes!
+        emitSlowBigOrbs(nctx.state.projectiles, b, ax, ay, 0, {
+          count: 4,
+          radial: true,
+          speed: 136,
+          damage: 50,
+          effect: 'unparryable',
+          unblockable: true
+        });
+
         tryHitPlayersInShape(
           nctx,
           b,
@@ -7260,8 +8800,8 @@ const bossTwinbladeHandler = {
 
         director.releaseAttackToken(b);
         b.aiState = 'recover';
-        b.aiTimer = 0.84;
-        b.attackCooldown = b.enraged ? 0.52 : 0.76;
+        b.aiTimer = 0.86;
+        b.attackCooldown = phase >= 3 ? 0.52 : 0.76;
       }
     }
   },
@@ -7272,7 +8812,10 @@ const bossTwinbladeHandler = {
       drawVioletCorridor(g, time, b.anchorX, b.anchorY, Math.PI * 0.75, 780, 780, 28, 1, true);
     }
 
-    if (b.aiState === 'flurry_windup') {
+    if (b.aiState === 'wall_windup') {
+      const { prog, isLocked, ox, oy } = getWindupTelegraphMeta(b);
+      drawBulletWallTelegraph(g, ox, oy, b.strikeAngle, 11, 46, prog, isLocked);
+    } else if (b.aiState === 'flurry_windup') {
       const { prog, isLocked, isParryNow, ox, oy } = getWindupTelegraphMeta(b);
       drawConeTelegraph(g, ox, oy, b.strikeAngle, 118, 0.46, prog, isLocked, isParryNow);
     } else if (b.aiState === 'lattice_windup') {
@@ -7319,29 +8862,20 @@ const bossTwinbladeHandler = {
   }
 };
 
-// 4. THE SKULL-REAPER (boss_reaper, baseHp: 1140)
-//    - Celestial Radial Scythe Curtain (8-9 radial 25 HP crimson orbs + twin 50 HP heavy Amber scythe waves)
-//    - Meteor Shockwave Leap (airborne z arc locking (leapTargetX, leapTargetY) for final 0.38s -> 55 HP 86px + 45 HP shockwave)
-//    - Chained Heavy Mace Smash (lockDuration: 0.36s, 55 HP 66px offset mace crater + 50 HP heavy wave)
-//    - 100-HP One-Shot: CATACLYSM 180° SANCTUM EXECUTION CLEAVE (windup: 0.88s, lockDuration: 0.44s, 285px + 56px boot + 5x 100 HP waves)
+// 4. THE SKULL-REAPER (boss_reaper, Wave 40, 3 Phases: 100% -> 66% -> 33% -> 0%)
+//    - Signature rotating behaviors: Celestial Scythe Spiral + Aimed Bursts, Meteor Shockwave Leap + Ring + Slow Big Orbs,
+//      Chained Heavy Mace Smash + Crescent Shotgun, Phalanx Bullet Walls-with-Gaps (P2+), 180° Sanctum Execution (P2+)
 const bossReaperHandler = {
   init(_nctx, b) {
-    b.enrageSpeed = 192;
+    b.enrageSpeed = 190;
   },
   update(nctx, b, dt, director) {
-    if (!b.enraged && b.hp <= b.maxHp * 0.5) {
-      b.enraged = true;
-      nctx.sfx?.bossPhaseChange?.();
-      b.enrageSpeed = 192;
-      b.speed = 192;
-      triggerBossPhaseBurst(nctx, b, { color: '#e02443', maxR: 215, staggerImmune: 1.5 });
-    }
-
     if (b.aiState === 'stagger') {
       b.z = 0;
     }
     if (handleCommonStaggerAndRecover(director, b, dt, 'stalk')) return;
 
+    const phase = b.phase || 1;
     const target = selectBossTarget(nctx, director, b);
 
     if (b.aiState === 'stalk') {
@@ -7355,12 +8889,15 @@ const bossReaperHandler = {
       b.facing = dx >= 0 ? 1 : -1;
       stepTowardPoint(b, target.x, target.y, b.speed, dt, nctx.arena);
 
+      tickBossStalkAimedBurst(nctx, director, b, target, dt, 2.3);
+
       if (b.attackCooldown <= 0) {
+        const normalPool = phase >= 2 ? ['wall', 'smash', 'leap', 'celestial'] : ['leap', 'smash', 'celestial'];
         if (!b.pendingAttack) {
           b.pendingAttack = pickBossMove(
             b,
-            ['celestial', 'smash', 'leap'],
-            'execute',
+            normalPool,
+            phase >= 2 ? 'execute' : null,
             dist > 290 ? 'leap' : null,
             nctx
           );
@@ -7368,10 +8905,10 @@ const bossReaperHandler = {
         let pick = b.pendingAttack;
         if (BOSS_ONESHOT_MOVES.has(pick) && isAnotherBossInOneShot(nctx, b)) {
           b._oneShotDeferred = true;
-          pick = pickBossMove(b, ['celestial', 'smash', 'leap'], null, null, nctx);
+          pick = pickBossMove(b, normalPool, null, null, nctx);
           b.pendingAttack = pick;
         }
-        const commitDist = pick === 'smash' ? 78 : pick === 'execute' ? 185 : Infinity;
+        const commitDist = pick === 'smash' ? 110 : pick === 'execute' ? 190 : Infinity;
         if (dist > commitDist) {
           stepDirectApproach(nctx, b, target, commitDist, b.speed * 1.15, dt);
           return;
@@ -7380,17 +8917,39 @@ const bossReaperHandler = {
         director.requestAttackToken(nctx, b, 1.5, true);
 
         if (pick === 'execute') {
+          const execPad = (nctx.arena.wallPad ?? 56) + 135;
+          if (
+            b.x < execPad ||
+            b.x > nctx.arena.w - execPad ||
+            b.y < execPad ||
+            b.y > nctx.arena.h - execPad
+          ) {
+            warpBossToSpot(
+              nctx,
+              b,
+              clamp(b.x, execPad, nctx.arena.w - execPad),
+              clamp(b.y, execPad, nctx.arena.h - execPad),
+              '#e02443',
+              '#d966ff'
+            );
+          }
           nctx.sfx?.oneShotSiren?.();
           b.unblockableMove = true;
           b.aiState = 'execute_windup';
-          b.strikeAngle = toTarget;
+          b.strikeAngle = Math.atan2(target.y - b.y, target.x - b.x);
           b.anchorX = b.x;
           b.anchorY = b.y;
           beginWindup(b, 0.88, 0.44);
+        } else if (pick === 'wall') {
+          nctx.sfx?.heavyWarn?.();
+          b.aiState = 'wall_windup';
+          b.strikeAngle = toTarget;
+          b.chainsLeft = phase >= 3 ? 3 : 2;
+          beginWindup(b, 0.56, 0.30);
         } else if (pick === 'celestial') {
           nctx.sfx?.heavyWarn?.();
           b.aiState = 'celestial_act';
-          b.aiTimer = b.enraged ? 1.70 : 1.45;
+          b.aiTimer = phase >= 3 ? 1.80 : phase === 2 ? 1.62 : 1.45;
           b.curtainTick = 0.08;
           b.boltTick = 0;
           b.curtainAngle = toTarget;
@@ -7406,10 +8965,72 @@ const bossReaperHandler = {
         } else {
           nctx.sfx?.heavyWarn?.();
           b.aiState = 'smash_windup';
-          b.smashChainsLeft = b.enraged ? 2 : 1;
+          b.smashChainsLeft = phase >= 2 ? 2 : 1;
           b.strikeAngle = toTarget;
-          beginWindup(b, b.enraged ? 0.62 : 0.70, 0.36);
+          beginWindup(b, phase >= 2 ? 0.60 : 0.68, 0.35);
         }
+      }
+    } else if (b.aiState === 'wall_windup') {
+      b.vx *= 0.6;
+      b.vy *= 0.6;
+      const lockState = updateWindupLock(b, dt, (_enemy, stepDt) => {
+        const curTarget = selectBossTarget(nctx, director, b);
+        if (!curTarget) return;
+        const desired = Math.atan2(curTarget.y - b.y, curTarget.x - b.x);
+        b.strikeAngle = rotateAngleToward(b.strikeAngle, desired, 3.3 * stepDt);
+        b.facing = Math.cos(b.strikeAngle) >= 0 ? 1 : -1;
+      });
+      if (lockState.finished) {
+        b.aiState = 'wall_act';
+        b.aiTimer = phase >= 3 ? 1.08 : 0.76;
+        b.boltTick = 0;
+        b.curtainTick = 0;
+      }
+    } else if (b.aiState === 'wall_act') {
+      b.aiTimer -= dt;
+      b.curtainTick -= dt;
+      if (b.curtainTick <= 0 && b.chainsLeft > 0) {
+        b.curtainTick = 0.40;
+        const waveIdx = (b.boltTick = (b.boltTick || 0) + 1);
+        b.chainsLeft--;
+        const slots = 12;
+        const gapSlot = computeBossWallGapSlot(b, slots, waveIdx);
+        emitBulletWallWithGaps(
+          nctx.state.projectiles,
+          b,
+          b.lockX ?? b.x,
+          b.lockY ?? b.y,
+          b.strikeAngle,
+          nctx.arena,
+          {
+            slots,
+            spacing: 46,
+            gapSlot,
+            gapWidthSlots: 2,
+            speed: phase >= 3 ? 235 : 215,
+            damage: 36
+          }
+        );
+        if (waveIdx === 1) {
+          emitSlowBigOrbs(nctx.state.projectiles, b, b.lockX ?? b.x, b.lockY ?? b.y, b.strikeAngle, {
+            count: phase >= 3 ? 2 : 1,
+            spreadAngle: 0.64,
+            speed: 138,
+            damage: 48,
+            effect: 'poison',
+            splitCount: 4,
+            splitTime: 1.35,
+            splitChildDamage: 16,
+            splitChildEffect: 'poison'
+          });
+        }
+        nctx.sfx?.bossSlam?.();
+      }
+      if (b.aiTimer <= 0 && b.chainsLeft <= 0) {
+        director.releaseAttackToken(b);
+        b.aiState = 'recover';
+        b.aiTimer = 0.66;
+        b.attackCooldown = phase >= 3 ? 0.50 : 0.70;
       }
     } else if (b.aiState === 'celestial_act') {
       b.aiTimer -= dt;
@@ -7417,51 +9038,37 @@ const bossReaperHandler = {
       if (target) b.facing = target.x >= b.x ? 1 : -1;
 
       if (b.curtainTick <= 0) {
-        b.curtainTick = b.enraged ? 0.24 : 0.28;
+        b.curtainTick = phase >= 3 ? 0.22 : phase === 2 ? 0.25 : 0.28;
         b.curtainAngle += 0.36;
         b.boltTick = (b.boltTick || 0) + 1;
         nctx.sfx?.slash?.(2, 0.9);
 
-        const orbs = b.enraged ? 9 : 8;
-        for (let k = 0; k < orbs; k++) {
-          const ang = b.curtainAngle + (k * TAU) / orbs;
-          nctx.state.projectiles.push({
-            kind: 'orb',
-            tier: 'standard',
-            friendly: false,
-            owner: b,
-            x: b.x + Math.cos(ang) * 30,
-            y: b.y + Math.sin(ang) * 30,
-            vx: Math.cos(ang) * 265,
-            vy: Math.sin(ang) * 265,
-            angle: ang,
-            radius: 10,
-            damage: 25,
-            life: 3.1,
-            maxLife: 3.1
-          });
-        }
+        const orbs = phase >= 3 ? 10 : phase === 2 ? 9 : 8;
+        emitSpiralStep(nctx.state.projectiles, b, b.x, b.y, {
+          arms: orbs,
+          angle: b.curtainAngle,
+          speed: 265,
+          damage: 24,
+          effect: 'parryable',
+          curveRate: phase >= 2 ? 0.18 : 0.10,
+          dualCounter: phase >= 3 && b.boltTick % 2 === 0,
+          counterSpeed: 225,
+          counterDamage: 34,
+          counterEffect: 'poison'
+        });
 
         const living = getLivingPlayers(nctx);
         if (b.boltTick % 2 === 1 && living.length > 0) {
           const aimPl = living[b.boltTick % living.length] || target;
           const aimAng = aimPl ? Math.atan2(aimPl.y - b.y, aimPl.x - b.x) : b.curtainAngle;
-          for (const off of [-0.28, 0.28]) {
-            const sang = aimAng + off;
-            nctx.state.projectiles.push({
-              kind: 'boss_wave',
-              tier: 'heavy',
-              friendly: false,
-              owner: b,
-              x: b.x + Math.cos(sang) * 34,
-              y: b.y + Math.sin(sang) * 34,
-              vx: Math.cos(sang) * 355,
-              vy: Math.sin(sang) * 355,
-              angle: sang,
-              radius: 15,
-              damage: 50,
-              life: 2.7,
-              maxLife: 2.7
+          for (const off of [-0.26, 0, 0.26]) {
+            if (off === 0 && phase < 2) continue;
+            emitAimedBurstPellet(nctx.state.projectiles, b, b.x, b.y, aimAng + off, {
+              speed: 355,
+              damage: off === 0 ? 24 : 44,
+              effect: off === 0 ? 'parryable' : 'damage',
+              shape: off === 0 ? 'shard' : 'wave',
+              moveType: off === 0 ? 'accelerating' : 'straight'
             });
           }
         }
@@ -7470,8 +9077,8 @@ const bossReaperHandler = {
       if (b.aiTimer <= 0) {
         director.releaseAttackToken(b);
         b.aiState = 'recover';
-        b.aiTimer = 0.62;
-        b.attackCooldown = b.enraged ? 0.50 : 0.76;
+        b.aiTimer = 0.66;
+        b.attackCooldown = phase >= 3 ? 0.50 : 0.74;
       }
     } else if (b.aiState === 'leap_crouch') {
       b.vx = 0;
@@ -7487,7 +9094,7 @@ const bossReaperHandler = {
 
       if (lockState.finished) {
         b.aiState = 'leap_air';
-        b.leapDuration = b.enraged ? 0.66 : 0.72;
+        b.leapDuration = phase >= 2 ? 0.66 : 0.72;
         b.leapStartX = b.x;
         b.leapStartY = b.y;
         nctx.sfx?.dash?.();
@@ -7550,37 +9157,43 @@ const bossReaperHandler = {
           craterX,
           craterY,
           34,
-          b.enraged ? 260 : 215,
+          phase >= 2 ? 260 : 215,
           45,
           '#ff9836',
           0.52
         );
 
-        const ringCount = b.enraged ? 8 : 6;
-        for (let k = 0; k < ringCount; k++) {
-          const ang = (k * TAU) / ringCount;
-          nctx.state.projectiles.push({
-            kind: 'orb',
-            tier: 'standard',
-            friendly: false,
-            owner: b,
-            x: craterX + Math.cos(ang) * 26,
-            y: craterY + Math.sin(ang) * 26,
-            vx: Math.cos(ang) * 275,
-            vy: Math.sin(ang) * 275,
-            angle: ang,
-            radius: 10,
-            damage: 24,
-            life: 2.6,
-            maxLife: 2.6
-          });
-        }
+        // Meteor Leap Expanding Venom/Parryable Wave Ring + Splitting Poison Dread-Orbs!
+        emitBulletRing(nctx.state.projectiles, b, craterX, craterY, {
+          count: phase >= 3 ? 16 : phase === 2 ? 14 : 12,
+          baseAngle: (b.moveCounter || 0) * 0.26,
+          speed: 265,
+          heavySpeed: 230,
+          damage: 24,
+          heavyDamage: 36,
+          heavyEffect: 'poison',
+          heavyEvery: 2
+        });
+        const curTarget = selectBossTarget(nctx, director, b);
+        const aimAng = curTarget ? Math.atan2(curTarget.y - craterY, curTarget.x - craterX) : 0;
+        emitSlowBigOrbs(nctx.state.projectiles, b, craterX, craterY, aimAng, {
+          count: phase >= 3 ? 4 : 2,
+          radial: phase >= 3,
+          spreadAngle: 0.72,
+          speed: 138,
+          damage: 48,
+          effect: 'poison',
+          splitCount: 4,
+          splitTime: 1.35,
+          splitChildDamage: 16,
+          splitChildEffect: 'poison'
+        });
 
         nctx.spawnPixels(craterX, craterY, 14, '#ff9836', 210);
         director.releaseAttackToken(b);
         b.aiState = 'recover';
-        b.aiTimer = b.enraged ? 0.54 : 0.68;
-        b.attackCooldown = b.enraged ? 0.52 : 0.76;
+        b.aiTimer = phase >= 2 ? 0.60 : 0.70;
+        b.attackCooldown = phase >= 3 ? 0.52 : 0.76;
       }
     } else if (b.aiState === 'smash_windup') {
       b.vx *= 0.6;
@@ -7606,20 +9219,15 @@ const bossReaperHandler = {
         b.vx = Math.cos(b.strikeAngle) * 240;
         b.vy = Math.sin(b.strikeAngle) * 240;
 
-        nctx.state.projectiles.push({
-          kind: 'boss_wave',
-          tier: 'heavy',
-          friendly: false,
-          owner: b,
-          x: ox + Math.cos(b.strikeAngle) * 40,
-          y: oy + Math.sin(b.strikeAngle) * 40,
-          vx: Math.cos(b.strikeAngle) * 430,
-          vy: Math.sin(b.strikeAngle) * 430,
-          angle: b.strikeAngle,
-          radius: 17,
-          damage: 50,
-          life: 2.3,
-          maxLife: 2.3
+        // Heavy Mace Crescent Shotgun Fan!
+        emitShotgunFan(nctx.state.projectiles, b, ox, oy, b.strikeAngle, {
+          count: phase >= 2 ? 7 : 5,
+          spreadAngle: phase >= 2 ? 1.04 : 0.86,
+          speed: 330,
+          damage: 24,
+          heavyDamage: 40,
+          heavyCrescent: true,
+          doubleRow: phase >= 3
         });
       }
     } else if (b.aiState === 'smash_act') {
@@ -7630,7 +9238,7 @@ const bossReaperHandler = {
         tryHitPlayersInShape(
           nctx,
           b,
-          55,
+          50,
           { canParry: true, canShield: true, srcX: hitX, srcY: hitY },
           (p) => isEntityInCircle(p, hitX, hitY, 66)
         )
@@ -7648,12 +9256,12 @@ const bossReaperHandler = {
             b.facing = Math.cos(b.strikeAngle) >= 0 ? 1 : -1;
           }
           b.aiState = 'smash_windup';
-          beginWindup(b, 0.56, 0.34);
+          beginWindup(b, 0.60, 0.35);
         } else {
           director.releaseAttackToken(b);
           b.aiState = 'recover';
-          b.aiTimer = b.enraged ? 0.54 : 0.68;
-          b.attackCooldown = b.enraged ? 0.52 : 0.76;
+          b.aiTimer = phase >= 2 ? 0.74 : 0.82;
+          b.attackCooldown = phase >= 3 ? 0.62 : 0.84;
         }
       }
     } else if (b.aiState === 'execute_windup') {
@@ -7699,8 +9307,12 @@ const bossReaperHandler = {
           const ang = b.strikeAngle + (k - 2) * 0.36;
           nctx.state.projectiles.push({
             kind: 'boss_wave',
+            shape: 'wave',
+            effect: 'unparryable',
+            moveType: 'straight',
             tier: 'lethal',
             unblockable: true,
+            parryable: false,
             friendly: false,
             owner: b,
             x: ax + Math.cos(ang) * 38,
@@ -7708,7 +9320,6 @@ const bossReaperHandler = {
             vx: Math.cos(ang) * 370,
             vy: Math.sin(ang) * 370,
             angle: ang,
-            scale: 3,
             radius: 16,
             damage: 100,
             life: 2.4,
@@ -7726,7 +9337,7 @@ const bossReaperHandler = {
         director.releaseAttackToken(b);
         b.aiState = 'recover';
         b.aiTimer = 0.88;
-        b.attackCooldown = b.enraged ? 0.54 : 0.78;
+        b.attackCooldown = phase >= 3 ? 0.54 : 0.78;
       }
     }
   },
@@ -7745,7 +9356,10 @@ const bossReaperHandler = {
       g.restore();
     }
 
-    if (b.aiState === 'leap_crouch' || b.aiState === 'leap_air') {
+    if (b.aiState === 'wall_windup') {
+      const { prog, isLocked, ox, oy } = getWindupTelegraphMeta(b);
+      drawBulletWallTelegraph(g, ox, oy, b.strikeAngle, 12, 46, prog, isLocked);
+    } else if (b.aiState === 'leap_crouch' || b.aiState === 'leap_air') {
       const dur = b.aiState === 'leap_air' ? b.leapDuration || 0.72 : b.windupDuration || 0.38;
       const prog =
         b.aiState === 'leap_air'
@@ -7759,7 +9373,7 @@ const bossReaperHandler = {
         86,
         prog,
         isLocked,
-        b.enraged ? 260 : 215
+        (b.phase || 1) >= 2 ? 260 : 215
       );
     } else if (b.aiState === 'smash_windup') {
       const { prog, isLocked, isParryNow, ox, oy } = getWindupTelegraphMeta(b);
@@ -7784,13 +9398,16 @@ const bossReaperHandler = {
       g.setLineDash([8, 6]);
       g.strokeStyle = isLocked ? '#ffe28a' : '#ff9836';
       g.lineWidth = 2;
-      g.beginPath();
-      g.moveTo(hx, hy);
-      g.lineTo(
-        Math.round(hx + Math.cos(b.strikeAngle) * 215),
-        Math.round(hy + Math.sin(b.strikeAngle) * 215)
-      );
-      g.stroke();
+      for (const off of [-0.43, 0, 0.43]) {
+        const fang = b.strikeAngle + off;
+        g.beginPath();
+        g.moveTo(hx, hy);
+        g.lineTo(
+          Math.round(hx + Math.cos(fang) * 215),
+          Math.round(hy + Math.sin(fang) * 215)
+        );
+        g.stroke();
+      }
       g.restore();
     } else if (b.aiState === 'execute_windup') {
       const { prog, isLocked } = getWindupTelegraphMeta(b);
@@ -7835,13 +9452,11 @@ const bossReaperHandler = {
   }
 };
 
-// 5. THE ECLIPSE SOVEREIGN (boss_sovereign, baseHp: 1360, 3 PHASES)
-//    - Orbiting Blood Moons: 2 (Phase 1), 3 (Phase 2 <=66% HP), 4 (Phase 3 <=33% HP) at orbitRadius: 92px
-//    - Blood Moon Cross-Spirals (cross_spiral_act): Orbiting moons fire synchronized 24 HP Crimson & 45 HP Amber streams
-//    - Eclipse Twin-Crescent Lunge (lockDuration: 0.35s): Warp-step + 30 HP parryable wide crescent + radial waves
-//    - Penumbra Gravity Collapse (Phase 2+, lockDuration: 0.40s): 50 HP Amber 135..285px ring + 45 HP shockwave
-//    - One-Shot 1: LUNAR GUILLOTINE (guillotine_grid_windup, lockDuration: 0.42s, 3 or 4 parallel Moon-Blades, spacing 145, halfW 28)
-//    - One-Shot 2: ECLIPSE SUPERNOVA (supernova_windup, Phase 2-3, windup: 0.92s, lockDuration: 0.44s, 335px blast w/ [88,235] ±0.66 rad Safe Crescent)
+// 5. THE ECLIPSE SOVEREIGN (boss_sovereign, Wave 50, 4 PHASES: 100% -> 75% -> 50% -> 25% -> 0%)
+//    - Orbiting Blood Moons: 2 (P1), 3 (P2), 4 (P3), 4 Overdrive (P4) at orbitRadius: 92px
+//    - Signature rotating behaviors: Orbiting-Moon Cross-Spirals + Slow Big Eclipse Orbs,
+//      Eclipse Twin-Crescent Shotgun Lunge, Penumbra Gravity Collapse + Expanding Bullet Rings,
+//      Eclipse Horizon Bullet Walls-with-Gaps (P2+), plus Lunar Guillotine & Eclipse Supernova
 const SOVEREIGN_MOON_ORBIT_R = 92;
 const SUPERNOVA_RADIUS = 335;
 const SUPERNOVA_SAFE_INNER_R = 88;
@@ -7854,7 +9469,7 @@ const LUNAR_GUILLOTINE_HALF_W = 28;
 function updateSovereignOrbitingMoons(b, dt) {
   const phase = b.phase || 1;
   const moonCount = phase >= 3 ? 4 : phase === 2 ? 3 : 2;
-  const angSpeed = phase >= 3 ? 2.35 : phase === 2 ? 2.0 : 1.65;
+  const angSpeed = phase >= 4 ? 2.75 : phase === 3 ? 2.35 : phase === 2 ? 2.0 : 1.65;
   b.moonPhase = (b.moonPhase || 0) + dt * angSpeed;
   const moons = [];
   for (let m = 0; m < moonCount; m++) {
@@ -7925,7 +9540,6 @@ function drawEclipseSupernovaTelegraph(g, time, anchorX, anchorY, safeAngle, pro
     return;
   }
 
-  // 1. Base 335px Violet-White Supernova danger field with Safe Crescent Shadow Pocket carved out
   g.fillStyle = 'rgba(180, 42, 255, 0.16)';
   g.beginPath();
   g.arc(0, 0, SUPERNOVA_RADIUS, 0, TAU, false);
@@ -7935,7 +9549,6 @@ function drawEclipseSupernovaTelegraph(g, time, anchorX, anchorY, safeAngle, pro
   g.closePath();
   g.fill();
 
-  // 2. Progressive expanding Supernova charge fill (also cleanly carving out the Safe Crescent!)
   const curR = Math.max(18, Math.round(SUPERNOVA_RADIUS * prog));
   g.fillStyle = pulse ? 'rgba(235, 148, 255, 0.34)' : 'rgba(205, 88, 255, 0.25)';
   g.beginPath();
@@ -7949,7 +9562,6 @@ function drawEclipseSupernovaTelegraph(g, time, anchorX, anchorY, safeAngle, pro
   }
   g.fill();
 
-  // 3. Outer 335px pulsing Violet-White double hazard rim
   g.strokeStyle = pulse ? '#ffffff' : '#d966ff';
   g.lineWidth = 3;
   g.beginPath();
@@ -7963,7 +9575,6 @@ function drawEclipseSupernovaTelegraph(g, time, anchorX, anchorY, safeAngle, pro
   g.arc(0, 0, SUPERNOVA_RADIUS - 6, 0, TAU);
   g.stroke();
 
-  // 4. Crystal-clear Safe Crescent Shadow Pocket border (#7df4a8 / #7df4ff safe-haven highlight!)
   g.setLineDash([]);
   g.fillStyle = 'rgba(12, 28, 36, 0.42)';
   g.beginPath();
@@ -7980,7 +9591,6 @@ function drawEclipseSupernovaTelegraph(g, time, anchorX, anchorY, safeAngle, pro
   g.closePath();
   g.stroke();
 
-  // 5. Visible Dark Umbra Eclipse Moon at 150px along safeAngle casting the shadow pocket
   const umx = Math.round(Math.cos(safeAngle) * SUPERNOVA_UMBRA_DIST);
   const umy = Math.round(Math.sin(safeAngle) * SUPERNOVA_UMBRA_DIST);
 
@@ -8017,41 +9627,18 @@ function drawEclipseSupernovaTelegraph(g, time, anchorX, anchorY, safeAngle, pro
 const bossSovereignHandler = {
   init(_nctx, b) {
     b.phase = 1;
+    b.maxPhases = 4;
     b.phaseSpeedMult = 1.0;
     b.moonPhase = 0;
     b._oneShotToggle = 0;
     updateSovereignOrbitingMoons(b, 0);
   },
   update(nctx, b, dt, director) {
-    // 3-Phase Progression (<=66% HP -> Phase 2, <=33% HP -> Phase 3, zero word popups!)
-    let transitionedPhase = 0;
-    if ((b.phase || 1) < 2 && b.hp <= b.maxHp * 0.66) {
-      b.phase = 2;
-      b.enraged = true;
-      nctx.sfx?.bossPhaseChange?.();
-      b.phaseSpeedMult = 1.10;
-      transitionedPhase = 2;
-    }
-    if ((b.phase || 1) < 3 && b.hp <= b.maxHp * 0.33) {
-      b.phase = 3;
-      b.enraged = true;
-      nctx.sfx?.bossPhaseChange?.();
-      b.phaseSpeedMult = 1.20;
-      transitionedPhase = 3;
-    }
-    if (transitionedPhase > 0) {
-      triggerBossPhaseBurst(nctx, b, {
-        color: transitionedPhase === 3 ? '#d966ff' : '#e02443',
-        maxR: transitionedPhase === 3 ? 260 : 220,
-        staggerImmune: 1.5,
-        shake: transitionedPhase === 3 ? 6 : 5.5
-      });
-    }
-
     updateSovereignOrbitingMoons(b, dt);
 
     if (handleCommonStaggerAndRecover(director, b, dt, 'stalk')) return;
 
+    const phase = b.phase || 1;
     const target = selectBossTarget(nctx, director, b);
 
     if (b.aiState === 'stalk') {
@@ -8069,15 +9656,37 @@ const bossSovereignHandler = {
       const len = Math.hypot(mx, my) || 1;
       moveAndSlideEntity(b, (mx / len) * b.speed * dt, (my / len) * b.speed * dt, nctx.arena);
 
+      // Sovereign fires aimed lunar bursts across all 4 phases while orbiting!
+      b._sovBurstTimer = (b._sovBurstTimer ?? 1.65) - dt;
+      if ((b._sovBurstLeft || 0) > 0) {
+        b._sovBurstStep = (b._sovBurstStep || 0) - dt;
+        if (b._sovBurstStep <= 0) {
+          b._sovBurstStep = 0.10;
+          b._sovBurstLeft--;
+          const pred = director.predictTargetPos(target, 0.20, nctx.arena, 38);
+          const aimAng = Math.atan2(pred.y - b.y, pred.x - b.x);
+          emitAimedBurstPellet(nctx.state.projectiles, b, b.x, b.y, aimAng, {
+            speed: 355,
+            damage: b._sovBurstLeft === 0 && phase >= 2 ? 34 : 24,
+            effect: b._sovBurstLeft === 0 && phase >= 2 ? 'slow' : 'parryable',
+            moveType: 'accelerating'
+          });
+        }
+      } else if (b._sovBurstTimer <= 0) {
+        b._sovBurstTimer = phase >= 4 ? 1.45 : phase === 3 ? 1.70 : 2.05;
+        b._sovBurstLeft = phase >= 4 ? 5 : phase >= 2 ? 4 : 3;
+        b._sovBurstStep = 0.02;
+      }
+
       if (b.attackCooldown <= 0) {
         director.requestAttackToken(nctx, b, 1.5, true);
         const normalPool =
-          (b.phase || 1) >= 2
-            ? ['cross_spiral', 'twin_lunge', 'gravity_collapse']
+          phase >= 2
+            ? ['wall', 'cross_spiral', 'twin_lunge', 'gravity_collapse']
             : ['cross_spiral', 'twin_lunge'];
 
         let oneShotChoice = 'lunar_guillotine';
-        if ((b.phase || 1) >= 2) {
+        if (phase >= 3) {
           oneShotChoice =
             (b._oneShotToggle || 0) % 2 === 0 ? 'eclipse_supernova' : 'lunar_guillotine';
         }
@@ -8106,8 +9715,8 @@ const bossSovereignHandler = {
           nctx.sfx?.oneShotSiren?.();
           beginWindup(b, 0.92, 0.44);
         } else if (pick === 'lunar_guillotine') {
-          if ((b.phase || 1) >= 2) b._oneShotToggle = (b._oneShotToggle || 0) + 1;
-          b.guillotineCount = (b.phase || 1) >= 2 ? 4 : 3;
+          if (phase >= 3) b._oneShotToggle = (b._oneShotToggle || 0) + 1;
+          b.guillotineCount = phase >= 2 ? 4 : 3;
           b.strikeAngle = toTarget;
           const nx = -Math.sin(toTarget);
           const ny = Math.cos(toTarget);
@@ -8121,10 +9730,16 @@ const bossSovereignHandler = {
           b.aiState = 'guillotine_grid_windup';
           nctx.sfx?.oneShotSiren?.();
           beginWindup(b, 0.88, 0.42);
+        } else if (pick === 'wall') {
+          nctx.sfx?.heavyWarn?.();
+          b.aiState = 'wall_windup';
+          b.strikeAngle = toTarget;
+          b.chainsLeft = phase >= 4 ? 3 : 2;
+          beginWindup(b, 0.54, 0.30);
         } else if (pick === 'cross_spiral') {
           nctx.sfx?.heavyWarn?.();
           b.aiState = 'cross_spiral_act';
-          b.aiTimer = (b.phase || 1) >= 3 ? 1.75 : (b.phase || 1) === 2 ? 1.60 : 1.45;
+          b.aiTimer = phase >= 4 ? 1.85 : phase === 3 ? 1.72 : phase === 2 ? 1.58 : 1.45;
           b.curtainTick = 0.08;
           b.boltTick = 0;
           b.curtainAngle = toTarget;
@@ -8138,8 +9753,8 @@ const bossSovereignHandler = {
           warpBossToSpot(
             nctx,
             b,
-            target.x + Math.cos(flankAng) * 84,
-            target.y + Math.sin(flankAng) * 84,
+            target.x + Math.cos(flankAng) * 86,
+            target.y + Math.sin(flankAng) * 86,
             '#e02443',
             '#c79bff'
           );
@@ -8147,8 +9762,60 @@ const bossSovereignHandler = {
           b.strikeAngle = Math.atan2(target.y - b.y, target.x - b.x);
           b.facing = Math.cos(b.strikeAngle) >= 0 ? 1 : -1;
           b.aiState = 'lunge_windup';
-          beginWindup(b, 0.68, 0.35);
+          beginWindup(b, 0.66, 0.35);
         }
+      }
+    } else if (b.aiState === 'wall_windup') {
+      b.vx *= 0.6;
+      b.vy *= 0.6;
+      const lockState = updateWindupLock(b, dt, (_enemy, stepDt) => {
+        const curTarget = selectBossTarget(nctx, director, b);
+        if (!curTarget) return;
+        const desired = Math.atan2(curTarget.y - b.y, curTarget.x - b.x);
+        b.strikeAngle = rotateAngleToward(b.strikeAngle, desired, 3.6 * stepDt);
+        b.facing = Math.cos(b.strikeAngle) >= 0 ? 1 : -1;
+      });
+      if (lockState.finished) {
+        b.aiState = 'wall_act';
+        b.aiTimer = phase >= 4 ? 1.05 : 0.74;
+        b.boltTick = 0;
+        b.curtainTick = 0;
+      }
+    } else if (b.aiState === 'wall_act') {
+      b.aiTimer -= dt;
+      b.curtainTick -= dt;
+      if (b.curtainTick <= 0 && b.chainsLeft > 0) {
+        b.curtainTick = 0.38;
+        const waveIdx = (b.boltTick = (b.boltTick || 0) + 1);
+        b.chainsLeft--;
+        const slots = 12;
+        const gapSlot = computeBossWallGapSlot(b, slots, waveIdx);
+        emitBulletWallWithGaps(
+          nctx.state.projectiles,
+          b,
+          b.lockX ?? b.x,
+          b.lockY ?? b.y,
+          b.strikeAngle,
+          nctx.arena,
+          {
+            slots,
+            spacing: 46,
+            gapSlot,
+            secondGapSlot: phase >= 4 ? (gapSlot + 6) % slots : -999,
+            gapWidthSlots: 2,
+            speed: phase >= 4 ? 245 : 225,
+            damage: 36,
+            effect: phase >= 4 ? 'unparryable' : 'damage',
+            unblockable: phase >= 4
+          }
+        );
+        nctx.sfx?.slash?.(2, 1.05);
+      }
+      if (b.aiTimer <= 0 && b.chainsLeft <= 0) {
+        director.releaseAttackToken(b);
+        b.aiState = 'recover';
+        b.aiTimer = 0.64;
+        b.attackCooldown = phase >= 4 ? 0.44 : 0.64;
       }
     } else if (b.aiState === 'cross_spiral_act') {
       b.aiTimer -= dt;
@@ -8156,7 +9823,7 @@ const bossSovereignHandler = {
       if (target) b.facing = target.x >= b.x ? 1 : -1;
 
       if (b.curtainTick <= 0) {
-        b.curtainTick = (b.phase || 1) >= 3 ? 0.22 : 0.26;
+        b.curtainTick = phase >= 4 ? 0.19 : phase >= 3 ? 0.22 : 0.26;
         b.curtainAngle += 0.32;
         b.boltTick = (b.boltTick || 0) + 1;
         nctx.sfx?.slash?.(2, 0.96);
@@ -8166,9 +9833,13 @@ const bossSovereignHandler = {
         for (let m = 0; m < moons.length; m++) {
           const moon = moons[m];
           const outAng = moon.angle + b.curtainAngle * 0.35;
-          // Synchronized Crimson spiral stream from each Orbiting Blood Moon
           nctx.state.projectiles.push({
             kind: 'orb',
+            subKind: 'boss_hex_sigil',
+            shape: 'spiral',
+            effect: 'parryable',
+            moveType: 'curve',
+            parryable: true,
             tier: 'standard',
             friendly: false,
             owner: b,
@@ -8178,17 +9849,21 @@ const bossSovereignHandler = {
             vy: Math.sin(outAng) * 275,
             angle: outAng,
             curveRate: 0.34,
-            radius: 10,
+            radius: 9,
             damage: 24,
             life: 3.1,
             maxLife: 3.1
           });
 
-          // Counter-rotating 45 HP Heavy Amber cross-spiral stream from Orbiting Blood Moons
           if (emitAmber) {
             const counterAng = moon.angle - b.curtainAngle * 0.35 + 0.42;
             nctx.state.projectiles.push({
               kind: 'boss_wave',
+              subKind: 'boss_crescent',
+              shape: 'spiral',
+              effect: 'slow',
+              moveType: 'curve',
+              parryable: false,
               tier: 'heavy',
               friendly: false,
               owner: b,
@@ -8198,20 +9873,35 @@ const bossSovereignHandler = {
               vy: Math.sin(counterAng) * 240,
               angle: counterAng,
               curveRate: -0.28,
-              radius: 12,
-              damage: 45,
+              radius: 13,
+              damage: 40,
               life: 3.0,
               maxLife: 3.0
             });
           }
+        }
+
+        if (b.boltTick === 1 || (phase >= 3 && b.boltTick === 4)) {
+          const aimAng = target ? Math.atan2(target.y - b.y, target.x - b.x) : b.curtainAngle;
+          emitSlowBigOrbs(nctx.state.projectiles, b, b.x, b.y, aimAng, {
+            count: phase >= 4 ? 4 : phase >= 3 ? 2 : 1,
+            radial: phase >= 4,
+            spreadAngle: 0.68,
+            speed: 140,
+            damage: 50,
+            effect: 'slow',
+            shape: 'homing',
+            moveType: 'homing',
+            homingRate: 0.55
+          });
         }
       }
 
       if (b.aiTimer <= 0) {
         director.releaseAttackToken(b);
         b.aiState = 'recover';
-        b.aiTimer = 0.60;
-        b.attackCooldown = (b.phase || 1) >= 3 ? 0.46 : 0.68;
+        b.aiTimer = 0.64;
+        b.attackCooldown = phase >= 4 ? 0.44 : phase >= 3 ? 0.50 : 0.68;
       }
     } else if (b.aiState === 'lunge_windup') {
       b.vx *= 0.6;
@@ -8236,26 +9926,15 @@ const bossSovereignHandler = {
 
         const ox = b.lockX ?? b.x;
         const oy = b.lockY ?? b.y;
-        const waveCount = (b.phase || 1) >= 2 ? 5 : 3;
-        for (let k = 0; k < waveCount; k++) {
-          const ang = b.strikeAngle + (k - (waveCount - 1) * 0.5) * 0.30;
-          const isOuterHeavy = (b.phase || 1) >= 3 && (k === 0 || k === waveCount - 1);
-          nctx.state.projectiles.push({
-            kind: 'boss_wave',
-            tier: isOuterHeavy ? 'heavy' : 'standard',
-            friendly: false,
-            owner: b,
-            x: ox + Math.cos(ang) * 28,
-            y: oy + Math.sin(ang) * 28,
-            vx: Math.cos(ang) * (isOuterHeavy ? 335 : 355),
-            vy: Math.sin(ang) * (isOuterHeavy ? 335 : 355),
-            angle: ang,
-            radius: 14,
-            damage: isOuterHeavy ? 45 : 25,
-            life: 2.5,
-            maxLife: 2.5
-          });
-        }
+        emitShotgunFan(nctx.state.projectiles, b, ox, oy, b.strikeAngle, {
+          count: phase >= 3 ? 7 : 5,
+          spreadAngle: phase >= 3 ? 1.18 : 0.96,
+          speed: 345,
+          damage: 25,
+          heavyDamage: 45,
+          heavyCrescent: true,
+          doubleRow: phase >= 3
+        });
       }
     } else if (b.aiState === 'lunge_act') {
       b.aiTimer -= dt;
@@ -8263,7 +9942,7 @@ const bossSovereignHandler = {
         tryHitPlayersInShape(
           nctx,
           b,
-          30,
+          32,
           { canParry: true, canShield: true, srcX: b.lockX, srcY: b.lockY },
           (p) =>
             isEntityInCone(p, b.lockX, b.lockY, b.strikeAngle, 136, 0.88) ||
@@ -8277,8 +9956,8 @@ const bossSovereignHandler = {
         b.parryable = false;
         director.releaseAttackToken(b);
         b.aiState = 'recover';
-        b.aiTimer = 0.56;
-        b.attackCooldown = (b.phase || 1) >= 3 ? 0.46 : 0.68;
+        b.aiTimer = 0.60;
+        b.attackCooldown = phase >= 4 ? 0.44 : phase >= 3 ? 0.50 : 0.68;
       }
     } else if (b.aiState === 'collapse_windup') {
       b.vx *= 0.6;
@@ -8293,7 +9972,21 @@ const bossSovereignHandler = {
         b.aiTimer = 0.18;
         nctx.sfx?.bossSlam?.();
         nctx.addShake(5);
-        spawnCoopShockwave(nctx, b, b.lockX, b.lockY, 30, 255, 45, '#ff9836', 0.52);
+        spawnCoopShockwave(nctx, b, b.lockX, b.lockY, 135, 275, 45, '#ff9836', 0.46);
+        emitBulletRing(nctx.state.projectiles, b, b.lockX, b.lockY, {
+          count: phase >= 4 ? 16 : 14,
+          baseAngle: (b.moveCounter || 0) * 0.3,
+          speed: 245,
+          heavySpeed: 215,
+          damage: 24,
+          heavyDamage: 38,
+          heavyEffect: 'poison',
+          shape: 'wave',
+          moveType: 'sine',
+          sineAmp: 26,
+          sineFreq: 6.0,
+          heavyEvery: 2
+        });
       }
     } else if (b.aiState === 'collapse_strike') {
       b.aiTimer -= dt;
@@ -8308,8 +10001,8 @@ const bossSovereignHandler = {
       if (b.aiTimer <= 0) {
         director.releaseAttackToken(b);
         b.aiState = 'recover';
-        b.aiTimer = 0.62;
-        b.attackCooldown = (b.phase || 1) >= 3 ? 0.48 : 0.70;
+        b.aiTimer = 0.66;
+        b.attackCooldown = phase >= 4 ? 0.46 : 0.68;
       }
     } else if (b.aiState === 'guillotine_grid_windup') {
       b.vx = 0;
@@ -8323,7 +10016,7 @@ const bossSovereignHandler = {
         b.facing = Math.cos(b.strikeAngle) >= 0 ? 1 : -1;
         const nx = -Math.sin(b.strikeAngle);
         const ny = Math.cos(b.strikeAngle);
-        const count = b.guillotineCount || ((b.phase || 1) >= 2 ? 4 : 3);
+        const count = b.guillotineCount || (phase >= 2 ? 4 : 3);
         const laneShift =
           count === 4 ? (b.strafeSeed || 1) * (LUNAR_GUILLOTINE_SPACING * 0.5) : 0;
         b.anchorX = lerp(
@@ -8378,8 +10071,8 @@ const bossSovereignHandler = {
 
         director.releaseAttackToken(b);
         b.aiState = 'recover';
-        b.aiTimer = 0.84;
-        b.attackCooldown = (b.phase || 1) >= 3 ? 0.52 : 0.76;
+        b.aiTimer = 0.86;
+        b.attackCooldown = phase >= 4 ? 0.48 : 0.72;
       }
     } else if (b.aiState === 'supernova_windup') {
       b.vx = 0;
@@ -8438,7 +10131,7 @@ const bossSovereignHandler = {
         director.releaseAttackToken(b);
         b.aiState = 'recover';
         b.aiTimer = 0.88;
-        b.attackCooldown = (b.phase || 1) >= 3 ? 0.54 : 0.78;
+        b.attackCooldown = phase >= 4 ? 0.50 : 0.74;
       }
     }
   },
@@ -8463,7 +10156,10 @@ const bossSovereignHandler = {
       }
     }
 
-    if (b.aiState === 'lunge_windup') {
+    if (b.aiState === 'wall_windup') {
+      const { prog, isLocked, ox, oy } = getWindupTelegraphMeta(b);
+      drawBulletWallTelegraph(g, ox, oy, b.strikeAngle, 12, 46, prog, isLocked);
+    } else if (b.aiState === 'lunge_windup') {
       const { prog, isLocked, isParryNow, ox, oy } = getWindupTelegraphMeta(b);
       drawConeTelegraph(g, ox, oy, b.strikeAngle, 136, 0.88, prog, isLocked, isParryNow);
     } else if (b.aiState === 'collapse_windup') {
@@ -8523,12 +10219,6 @@ const midbossGatekeeperHandler = {
     }
   },
   update(nctx, b, dt, director) {
-    if (!b.enraged && b.hp <= b.maxHp * 0.5) {
-      b.enraged = true;
-      nctx.sfx?.bossPhaseChange?.();
-      triggerBossPhaseBurst(nctx, b, { color: '#ff9836', maxR: 185, staggerImmune: 1.2, shake: 4.8 });
-    }
-
     // guardAngle remains 100% frozen during stagger & recover!
     if (handleCommonStaggerAndRecover(director, b, dt, 'stalk')) return;
 
@@ -8657,22 +10347,30 @@ const midbossGatekeeperHandler = {
           0.46
         );
 
-        for (let k = 0; k < 6; k++) {
-          const ang = b.guardAngle + (k * TAU) / 6;
+        const ringCount = b.enraged ? 8 : 6;
+        for (let k = 0; k < ringCount; k++) {
+          const ang = b.guardAngle + (k * TAU) / ringCount;
+          const isRic = Boolean(b.enraged && k % 2 === 1);
           nctx.state.projectiles.push({
             kind: 'orb',
+            subKind: isRic ? 'ricochet_shard' : 'boss_orb',
+            shape: isRic ? 'shard' : 'wave',
+            effect: 'parryable',
+            moveType: 'straight',
+            parryable: true,
             tier: 'standard',
             friendly: false,
             owner: b,
+            bounces: isRic ? 1 : 0,
             x: b.lockX + Math.cos(ang) * 24,
             y: b.lockY + Math.sin(ang) * 24,
             vx: Math.cos(ang) * 255,
             vy: Math.sin(ang) * 255,
             angle: ang,
-            radius: 10,
+            radius: 8,
             damage: 22,
-            life: 2.6,
-            maxLife: 2.6
+            life: isRic ? 3.0 : 2.6,
+            maxLife: isRic ? 3.0 : 2.6
           });
         }
       }
@@ -8799,12 +10497,6 @@ const midbossPriorHandler = {
     b.mortarTargets = [];
   },
   update(nctx, b, dt, director) {
-    if (!b.enraged && b.hp <= b.maxHp * 0.5) {
-      b.enraged = true;
-      nctx.sfx?.bossPhaseChange?.();
-      triggerBossPhaseBurst(nctx, b, { color: '#e02443', maxR: 185, staggerImmune: 1.2, shake: 4.8 });
-    }
-
     if (b.aiState === 'stagger') {
       if (
         (Array.isArray(b.tetherTargets) && b.tetherTargets.length > 0) ||
@@ -8881,6 +10573,12 @@ const midbossPriorHandler = {
           const isAmber = (k + b.boltTick) % 2 === 0;
           nctx.state.projectiles.push({
             kind: 'orb',
+            subKind: 'boss_hex_sigil',
+            shape: 'spiral',
+            effect: isAmber ? 'slow' : 'parryable',
+            moveType: 'curve',
+            parryable: !isAmber,
+            curveRate: isAmber ? -0.18 : 0.22,
             tier: isAmber ? 'heavy' : 'standard',
             friendly: false,
             owner: b,
@@ -8889,8 +10587,8 @@ const midbossPriorHandler = {
             vx: Math.cos(ang) * (isAmber ? 255 : 295),
             vy: Math.sin(ang) * (isAmber ? 255 : 295),
             angle: ang,
-            radius: isAmber ? 12 : 10,
-            damage: isAmber ? 42 : 22,
+            radius: isAmber ? 13 : 8,
+            damage: isAmber ? 38 : 22,
             life: 3.1,
             maxLife: 3.1
           });
@@ -9068,6 +10766,10 @@ function emitAvengingDiagonalOrbs(nctx, b) {
     const ang = Math.PI * 0.25 + (k * TAU) / 4;
     nctx.state.projectiles.push({
       kind: 'orb',
+      shape: 'wave',
+      effect: 'parryable',
+      moveType: 'straight',
+      parryable: true,
       tier: 'standard',
       friendly: false,
       owner: b,
@@ -9076,7 +10778,7 @@ function emitAvengingDiagonalOrbs(nctx, b) {
       vx: Math.cos(ang) * 275,
       vy: Math.sin(ang) * 275,
       angle: ang,
-      radius: 10,
+      radius: 8,
       damage: 24,
       life: 2.4,
       maxLife: 2.4
@@ -9401,12 +11103,6 @@ const midbossInquisitorHandler = {
     b.mortarTargets = [];
   },
   update(nctx, b, dt, director) {
-    if (!b.enraged && b.hp <= b.maxHp * 0.5) {
-      b.enraged = true;
-      nctx.sfx?.bossPhaseChange?.();
-      triggerBossPhaseBurst(nctx, b, { color: '#ff9836', maxR: 185, staggerImmune: 1.2, shake: 4.8 });
-    }
-
     if (handleCommonStaggerAndRecover(director, b, dt, 'stalk')) return;
 
     const target = selectBossTarget(nctx, director, b);
@@ -9530,18 +11226,25 @@ const midbossInquisitorHandler = {
           );
           nctx.state.projectiles.push({
             kind: 'boss_wave',
-            subKind: 'inquisitor_bolt',
-            tier: 'heavy',
+            subKind: 'crossbow_bolt',
+            shape: 'shard',
+            effect: 'unparryable',
+            moveType: 'accelerating',
+            unblockable: true,
+            parryable: false,
+            accel: 340,
+            maxSpeed: 840,
+            bounces: b.enraged ? 1 : 0,
+            tier: 'lethal',
             pierce: false,
             friendly: false,
             owner: b,
-            scale: 1.9,
             x: ox + Math.cos(ang) * 18,
             y: oy + Math.sin(ang) * 18,
-            vx: Math.cos(ang) * 760,
-            vy: Math.sin(ang) * 760,
+            vx: Math.cos(ang) * 580,
+            vy: Math.sin(ang) * 580,
             angle: ang,
-            radius: 9,
+            radius: 14,
             damage: 45,
             life: 1.9,
             maxLife: 1.9
@@ -9750,12 +11453,6 @@ const midbossCrimsonHandHandler = {
     b.activeFissures = [];
   },
   update(nctx, b, dt, director) {
-    if (!b.enraged && b.hp <= b.maxHp * 0.5) {
-      b.enraged = true;
-      nctx.sfx?.bossPhaseChange?.();
-      triggerBossPhaseBurst(nctx, b, { color: '#e02443', maxR: 195, staggerImmune: 1.2, shake: 5.0 });
-    }
-
     if (b.aiState === 'axe_stuck') {
       b.parryable = false;
       director.releaseAttackToken(b);
@@ -10197,6 +11894,37 @@ function updateHeadlessBallistics(nctx, dt) {
   const minY = pad;
   const maxY = arena.h - pad;
 
+  // 0. Telegraphed summon rifts (for boss minion waves & sub-waves in headless Node sims)
+  const rifts = nctx.state.spawnRifts;
+  if (Array.isArray(rifts) && rifts.length > 0) {
+    let rWrite = 0;
+    for (let i = 0; i < rifts.length; i++) {
+      const rift = rifts[i];
+      if (!rift) continue;
+      rift.timer = (rift.timer ?? 0.4) - dt;
+      if (rift.timer <= 0) {
+        const sp = rift.spawnSpec || {};
+        spawnEnemy(
+          nctx,
+          sp.type || 'ghoul',
+          { x: rift.x, y: rift.y },
+          {
+            elite: Boolean(sp.elite),
+            hpMult: sp.hpMult,
+            partySize: sp.partySize,
+            ignoreWaveScale: sp.ignoreWaveScale !== false,
+            partyHpApplied: sp.partyHpApplied !== false,
+            isBossMinion: Boolean(sp.isBossMinion),
+            summonerBossId: sp.summonerBossId || null
+          }
+        );
+      } else {
+        rifts[rWrite++] = rift;
+      }
+    }
+    rifts.length = rWrite;
+  }
+
   // 1. Arcing mortars & volatile death flasks
   const mortars = nctx.state.mortars;
   if (Array.isArray(mortars) && mortars.length > 0) {
@@ -10251,9 +11979,10 @@ function updateHeadlessBallistics(nctx, dt) {
                     noBloodGain: true
                   });
                 } else {
-                  en.hp -= m.enemyDamage;
-                  en.hurtFlash = 0.16;
-                  emitArenaPopup(nctx, en.x, en.y - 18, `-${Math.round(m.enemyDamage)}`, '#ff9836', 12);
+                  const loss = applyDirectEnemyHpLoss(nctx, en, m.enemyDamage);
+                  if (loss > 0) {
+                    emitArenaPopup(nctx, en.x, en.y - 18, `-${loss}`, '#ff9836', 12);
+                  }
                   if (en.hp <= 0) nctx.killEnemy(en);
                 }
               }
@@ -10309,46 +12038,90 @@ function updateHeadlessBallistics(nctx, dt) {
     hazards.length = hWrite;
   }
 
-  // 3. Linear projectiles with swept pillar occlusion & Tier 1/Tier 2 shield/parry rules
+  // 2b. Tick player Slow & Poison DOT status effects in standalone headless mode
+  for (let i = 0; i < living.length; i++) {
+    const pl = living[i];
+    if (!pl || pl.downed || pl.hp <= 0) continue;
+    tickPlayerStatusEffects(
+      pl,
+      dt,
+      (targetPl, tickDmg) => {
+        targetPl.hp = Math.max(0, targetPl.hp - tickDmg);
+        if (typeof targetPl.damageTakenTotal === 'number') {
+          targetPl.damageTakenTotal += tickDmg;
+        }
+        if (typeof targetPl.poisonDotDamageTotal === 'number') {
+          targetPl.poisonDotDamageTotal += tickDmg;
+        }
+        if (Array.isArray(targetPl.dotTickLog)) {
+          targetPl.dotTickLog.push({
+            t: Number((nctx.state.time || 0).toFixed(3)),
+            dmg: tickDmg,
+            hpAfter: targetPl.hp
+          });
+        }
+        emitArenaPopup(nctx, targetPl.x, targetPl.y - 14, `-${tickDmg}`, '#7ae858', 11);
+        nctx.spawnPixels(targetPl.x, targetPl.y - 6, 3, '#7ae858', 90);
+        if (targetPl.hp <= 0) {
+          targetPl.hp = 0;
+          targetPl.downed = true;
+          targetPl.reviveProgress = 0;
+          targetPl.reviveRescuers = 0;
+          targetPl.shieldActive = false;
+          dropAggroOnPlayer(nctx, targetPl);
+        }
+      },
+      true
+    );
+  }
+
+  // 3. Linear & patterned projectiles with swept pillar occlusion & unified visual-language parry/effect rules
   const projs = nctx.state.projectiles;
   if (Array.isArray(projs) && projs.length > 0) {
+    const initLen = projs.length;
+    const pushSplitChild = (child) => projs.push(child);
     let pWrite = 0;
-    for (let i = 0; i < projs.length; i++) {
+    for (let i = 0; i < initLen; i++) {
       const p = projs[i];
       if (!p || p.dead) continue;
 
       const prevX = p.x;
       const prevY = p.y;
-      if (p.accel) {
-        p.vx += Math.cos(p.angle) * p.accel * dt;
-        p.vy += Math.sin(p.angle) * p.accel * dt;
+      const didSplit = stepProjectileMotion(p, dt, living, pushSplitChild, false);
+      if (didSplit) {
+        nctx.spawnPixels(p.x, p.y, 6, getProjectileSparkColor(p), 130);
+        continue;
       }
-      if (p.curveRate) {
-        const spd = Math.hypot(p.vx, p.vy);
-        p.angle += p.curveRate * dt;
-        p.vx = Math.cos(p.angle) * spd;
-        p.vy = Math.sin(p.angle) * spd;
-      }
-      p.x += (p.vx || 0) * dt;
-      p.y += (p.vy || 0) * dt;
-      p.life -= dt;
 
-      if (p.life <= 0 || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) {
+      if (p.life <= 0) {
         p.dead = true;
         continue;
+      }
+
+      const hitLeft = p.x < minX;
+      const hitRight = p.x > maxX;
+      const hitTop = p.y < minY;
+      const hitBottom = p.y > maxY;
+      if (hitLeft || hitRight || hitTop || hitBottom) {
+        if ((p.bounces || 0) > 0) {
+          if (hitLeft) { p.x = minX + 1; p.vx = Math.abs(p.vx); }
+          else if (hitRight) { p.x = maxX - 1; p.vx = -Math.abs(p.vx); }
+          if (hitTop) { p.y = minY + 1; p.vy = Math.abs(p.vy); }
+          else if (hitBottom) { p.y = maxY - 1; p.vy = -Math.abs(p.vy); }
+          p.angle = Math.atan2(p.vy, p.vx);
+          p.baseAngle = p.angle;
+          p.bounces--;
+        } else {
+          p.dead = true;
+          continue;
+        }
       }
 
       const pRad = p.radius || 9;
       if (!p.pierce && !hasLineOfSight(prevX, prevY, p.x, p.y, arena, pRad * 0.6)) {
         p.dead = true;
         p.blockedByPillar = true;
-        nctx.spawnPixels(
-          p.x,
-          p.y,
-          4,
-          p.friendly ? '#7df4ff' : p.tier === 'heavy' ? '#ff9836' : '#ff4f6d',
-          100
-        );
+        nctx.spawnPixels(p.x, p.y, 4, getProjectileSparkColor(p), 100);
         continue;
       }
 
@@ -10360,13 +12133,22 @@ function updateHeadlessBallistics(nctx, dt) {
             if (nctx._rawDamageEnemy) {
               nctx._rawDamageEnemy(en, p.damage, p.knockback || 150, Math.atan2(p.vy, p.vx), {
                 heavy: true,
+                isProjectile: true,
                 cyan: Boolean(p.deflected || p.kind === 'crimson_wave')
               });
             } else {
-              en.hp -= p.damage;
-              en.hurtFlash = 0.16;
-              emitArenaPopup(nctx, en.x, en.y - 18, `-${Math.round(p.damage)}`, '#7df4ff', 12);
-              if (en.hp <= 0) nctx.killEnemy(en);
+              const mod = evaluateEnemyDamageModifiers(nctx, en, p.damage, Math.atan2(p.vy, p.vx), {
+                isProjectile: true,
+                heavy: true,
+                cyan: Boolean(p.deflected || p.kind === 'crimson_wave')
+              });
+              if (!mod.deflected && mod.finalDamage > 0) {
+                en.hp -= mod.finalDamage;
+                en.hurtFlash = 0.16;
+                emitArenaPopup(nctx, en.x, en.y - 18, `-${mod.finalDamage}`, '#7df4ff', 12);
+                if (en.isBoss) checkAndTriggerBossPhaseTransition(nctx, en);
+                if (en.hp <= 0) nctx.killEnemy(en);
+              }
             }
             if (p.pierce) {
               if (!(p.hitIds instanceof Set)) p.hitIds = new Set();
@@ -10378,7 +12160,9 @@ function updateHeadlessBallistics(nctx, dt) {
           }
         }
       } else {
-        const canDeflect = !p.unblockable && p.tier !== 'heavy';
+        const projEffect = resolveProjectileEffect(p);
+        const projUnblockable = isProjectileUnblockable(p);
+        const canDeflect = isProjectileParryable(p);
         for (const pl of living) {
           if ((pl.dashTimer || 0) > 0 && (pl.iframes || 0) > 0) continue;
           const dToPl = Math.hypot(pl.x - p.x, pl.y - p.y);
@@ -10390,23 +12174,40 @@ function updateHeadlessBallistics(nctx, dt) {
           ) {
             p.friendly = true;
             p.deflected = true;
-            p.vx = -(p.vx || 0) * 1.45;
-            p.vy = -(p.vy || 0) * 1.45;
-            p.angle = Math.atan2(p.vy, p.vx);
-            p.life = Math.max(p.life, 1.8);
+            p.attacker = pl;
+            p.moveType = 'straight';
+            p.homingRate = 0;
+            p.curveRate = 0;
+            p.sineAmp = 0;
+            p.boomerangTime = 0;
+            p.splitCount = 0;
+            let reflAng = Math.atan2(-(p.vy || 0), -(p.vx || 1));
+            if (p.owner && !p.owner.dead) {
+              reflAng = Math.atan2(p.owner.y - p.y, p.owner.x - p.x);
+            }
+            const reflSpd = Math.max(540, Math.hypot(p.vx || 0, p.vy || 0) * 1.85);
+            p.vx = Math.cos(reflAng) * reflSpd;
+            p.vy = Math.sin(reflAng) * reflSpd;
+            p.angle = reflAng;
+            p.damage = Math.round((p.damage || 24) * 3.0);
+            p.life = Math.max(p.life, 2.0);
             pl.empowered = true;
+            pl.parryAttemptOpen = false;
+            pl.shieldPowerWindow = 0;
+            pl.iframes = Math.max(pl.iframes || 0, 0.28);
             nctx.sfx?.parry?.();
             break;
           } else if (
             pl.shieldActive &&
             (pl.shieldEndurance || 0) > 0 &&
-            !p.unblockable &&
+            !projUnblockable &&
             dToPl <= 28 + pRad * 0.72
           ) {
             applyDamageToPlayer(nctx, pl, p.damage, p.x, p.y, {
-              canParry: canDeflect,
+              canParry: false,
               canShield: true,
               unblockable: false,
+              effect: projEffect,
               attacker: p.owner || null
             });
             p.dead = true;
@@ -10414,8 +12215,9 @@ function updateHeadlessBallistics(nctx, dt) {
           } else if (dToPl <= (pl.bulletRadius ?? pl.radius ?? 9) + pRad * 0.82) {
             applyDamageToPlayer(nctx, pl, p.damage, p.x, p.y, {
               canParry: canDeflect,
-              canShield: !p.unblockable,
-              unblockable: Boolean(p.unblockable),
+              canShield: !projUnblockable,
+              unblockable: projUnblockable,
+              effect: projEffect,
               attacker: p.owner || null
             });
             p.dead = true;
@@ -10427,6 +12229,10 @@ function updateHeadlessBallistics(nctx, dt) {
       if (!p.dead) {
         projs[pWrite++] = p;
       }
+    }
+    for (let i = initLen; i < projs.length; i++) {
+      const child = projs[i];
+      if (child && !child.dead) projs[pWrite++] = child;
     }
     projs.length = pWrite;
   }
@@ -10469,12 +12275,27 @@ export function updateEnemiesSystem(ctx, dt) {
     }
   }
 
+  // Decay compact gritty pixel IMMUNE micro-popups
+  if (Array.isArray(nctx.state.immunePings) && nctx.state.immunePings.length > 0) {
+    let imWrite = 0;
+    for (let i = 0; i < nctx.state.immunePings.length; i++) {
+      const ip = nctx.state.immunePings[i];
+      if (!ip) continue;
+      ip.life -= dt;
+      if (ip.life <= 0) continue;
+      ip.y += (ip.vy || -24) * dt;
+      nctx.state.immunePings[imWrite++] = ip;
+    }
+    nctx.state.immunePings.length = imWrite;
+  }
+
   for (let i = 0; i < enemies.length; i++) {
     const e = enemies[i];
     if (!e || e.dead) continue;
 
     e.animTime = (e.animTime || 0) + dt;
     if (e.hurtFlash > 0) e.hurtFlash = Math.max(0, e.hurtFlash - dt);
+    if (e.immuneFlashTimer > 0) e.immuneFlashTimer = Math.max(0, e.immuneFlashTimer - dt);
     if (e.flinchTimer > 0) e.flinchTimer = Math.max(0, e.flinchTimer - dt);
     if (e.attackCooldown > 0) e.attackCooldown = Math.max(0, e.attackCooldown - dt);
     if (e.staggerImmuneTimer > 0) e.staggerImmuneTimer = Math.max(0, e.staggerImmuneTimer - dt);
@@ -10510,6 +12331,41 @@ export function updateEnemiesSystem(ctx, dt) {
         : 1.0;
     e.speed = baseEffSpeed * flinchDamp;
 
+    if (e.punishTimer > 0) e.punishTimer = Math.max(0, e.punishTimer - dt);
+
+    // Unified RotMG phase progression + invulnerable ward shield state machine
+    if (e.isBoss && !isBossInvulnerable(e)) {
+      checkAndTriggerBossPhaseTransition(nctx, e);
+    }
+
+    if (isBossInvulnerable(e)) {
+      const rem = Math.max(e.invulnTimer || 0, e.phaseRoarTimer || 0) - dt;
+      if (rem <= 0) {
+        completeBossPhaseTransition(nctx, e);
+      } else {
+        e.invulnTimer = Math.max(0, rem);
+        e.phaseRoarTimer = Math.max(0, rem);
+        e.invulnerable = true;
+        e.vx = 0;
+        e.vy = 0;
+        e.steerVx = 0;
+        e.steerVy = 0;
+        if (e.type === 'boss_sovereign') updateSovereignOrbitingMoons(e, dt);
+        continue;
+      }
+    }
+
+    // Periodic mid-phase reinforcement minion call on Major Bosses if arena minions are depleted
+    if (e.isMajorBoss && living.length > 0) {
+      e.minionSummonCooldown = (e.minionSummonCooldown ?? 16.0) - dt;
+      if (e.minionSummonCooldown <= 0) {
+        e.minionSummonCooldown = (e.phase || 1) >= 3 ? 15.0 : 17.5;
+        if (countActiveBossMinions(nctx, e.id) < 2) {
+          summonBossMinionWave(nctx, e, 'reinforce');
+        }
+      }
+    }
+
     const handler = ARCHETYPE_HANDLERS[e.type];
     if (handler) {
       if (typeof handler === 'function') {
@@ -10520,109 +12376,25 @@ export function updateEnemiesSystem(ctx, dt) {
     }
 
     if (e.dead) continue;
-    if (e._deferredPhaseBurstOpts && isBossSafeForPhaseBurst(e)) {
-      triggerBossPhaseBurst(nctx, e, e._deferredPhaseBurstOpts);
-    }
 
-    // Soft enemy-enemy separation (never push an active token-holding attacker out of its hit reach!)
-    const eSt = String(e.aiState || '');
-    const eAttacker = Boolean(
-      e.isBoss ||
-        (e.tokenHeld || 0) > 0 ||
-        eSt === 'approach' ||
-        eSt.includes('windup') ||
-        eSt.includes('strike') ||
-        eSt.endsWith('_act')
-    );
-    for (let j = i + 1; j < enemies.length; j++) {
-      const o = enemies[j];
-      if (!o || o.dead || (e.z || 0) > 20 || (o.z || 0) > 20) continue;
-      const dx = e.x - o.x;
-      const dy = e.y - o.y;
-      const d = Math.hypot(dx, dy);
-      const minD = (e.radius || 15) + (o.radius || 15) + 4;
-      if (d < minD && d > 0.01) {
-        const overlap = minD - d;
-        const nx = dx / d;
-        const ny = dy / d;
-        const oSt = String(o.aiState || '');
-        const oAttacker = Boolean(
-          o.isBoss ||
-            (o.tokenHeld || 0) > 0 ||
-            oSt === 'approach' ||
-            oSt.includes('windup') ||
-            oSt.includes('strike') ||
-            oSt.endsWith('_act')
-        );
-
-        if (eAttacker && !oAttacker) {
-          if (!o.isBoss) {
-            o.x -= nx * overlap;
-            o.y -= ny * overlap;
-          }
-        } else if (oAttacker && !eAttacker) {
-          if (!e.isBoss) {
-            e.x += nx * overlap;
-            e.y += ny * overlap;
-          }
-        } else if (eAttacker && oAttacker) {
-          // Two active attackers separate softly & purely perpendicular to target vector so neither is pushed back out of reach
-          const tgt = e.currentTarget || o.currentTarget || living[0];
-          let sx = nx;
-          let sy = ny;
-          if (tgt) {
-            const tx = tgt.x - (e.x + o.x) * 0.5;
-            const ty = tgt.y - (e.y + o.y) * 0.5;
-            const tl = Math.hypot(tx, ty);
-            if (tl > 1) {
-              const ux = tx / tl;
-              const uy = ty / tl;
-              const dot = nx * ux + ny * uy;
-              sx = nx - ux * dot;
-              sy = ny - uy * dot;
-              const sl = Math.hypot(sx, sy);
-              if (sl > 0.05) {
-                sx /= sl;
-                sy /= sl;
-              } else {
-                sx = -uy;
-                sy = ux;
-              }
-            }
-          }
-          const sidePush = overlap * 0.25;
-          if (!e.isBoss) {
-            e.x += sx * sidePush;
-            e.y += sy * sidePush;
-          }
-          if (!o.isBoss) {
-            o.x -= sx * sidePush;
-            o.y -= sy * sidePush;
-          }
-        } else {
-          const push = overlap * 0.5;
-          if (!e.isBoss) {
-            e.x += nx * push;
-            e.y += ny * push;
-          }
-          if (!o.isBoss) {
-            o.x -= nx * push;
-            o.y -= ny * push;
-          }
-        }
-      }
-    }
-
-    // Smooth tangential corner-slide integration
+    // Weighty per-archetype knockback integration & damping
+    const phys = getArchetypePhysics(e);
+    const kbSpeed = Math.hypot(e.vx || 0, e.vy || 0);
     const slideRes = moveAndSlideEntity(
       e,
       (e.vx || 0) * dt,
       (e.vy || 0) * dt,
       nctx.arena
     );
-    const damp = Math.exp(-8.5 * dt);
+    const damp = Math.exp(-phys.kbDamp * dt);
     e.vx = (e.vx || 0) * damp;
     e.vy = (e.vy || 0) * damp;
+    if (Math.abs(e.vx) < 1.5) e.vx = 0;
+    if (Math.abs(e.vy) < 1.5) e.vy = 0;
+    // Crisp pixel dust skid sparks on weighty knockback slide
+    if (kbSpeed > 185 && simRandom() < dt * 16) {
+      nctx.spawnPixels(e.x, e.y + (e.radius || 14) * 0.5, 1, '#9c8f96', 48);
+    }
     if (e.type === 'boss_sovereign') {
       updateSovereignOrbitingMoons(e, 0);
     }
@@ -10646,12 +12418,13 @@ export function updateEnemiesSystem(ctx, dt) {
       director.releaseAttackToken(e);
       e.vx = -(e.vx || 0) * 0.3;
       e.vy = -(e.vy || 0) * 0.3;
-      e.hp -= crashDmg;
-      e.hurtFlash = 0.16;
+      const appliedCrash = applyDirectEnemyHpLoss(nctx, e, crashDmg);
       nctx.sfx?.bossSlam?.();
       nctx.addShake(5);
       nctx.spawnPixels(e.x, e.y, 12, '#f4cc7a', 180);
-      emitArenaPopup(nctx, e.x, e.y - 24, `-${crashDmg}`, '#f4cc7a', 12);
+      if (appliedCrash > 0) {
+        emitArenaPopup(nctx, e.x, e.y - 24, `-${appliedCrash}`, '#f4cc7a', 12);
+      }
       if (e.hp <= 0) {
         nctx.killEnemy(e);
       }
@@ -10667,7 +12440,84 @@ export function updateEnemiesSystem(ctx, dt) {
     }
   }
 
-  // Update delayed tectonic fissures, smoldering chain-scorch rings & Plague Thurifer miasma waves
+  // Two-pass mass-weighted enemy-enemy separation + bounds/pillar re-clamp (zero allocations, prevents stacking)
+  const sepCount = enemies.length;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < sepCount; i++) {
+      const a = enemies[i];
+      if (!a || a.dead || a.hp <= 0 || (a.z || 0) > 20) continue;
+      const aPhys = getArchetypePhysics(a);
+      const aSt = String(a.aiState || '');
+      const aAtk = Boolean(
+        a.isBoss ||
+          (a.tokenHeld || 0) > 0 ||
+          aSt === 'approach' ||
+          aSt.includes('windup') ||
+          aSt.includes('strike') ||
+          aSt.endsWith('_act')
+      );
+      for (let j = i + 1; j < sepCount; j++) {
+        const b = enemies[j];
+        if (!b || b.dead || b.hp <= 0 || (b.z || 0) > 20) continue;
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        const minD = (a.radius || 15) + (b.radius || 15) + 3;
+        const distSq = dx * dx + dy * dy;
+        if (distSq >= minD * minD) continue;
+
+        let nx, ny, d;
+        if (distSq > 1e-4) {
+          d = Math.sqrt(distSq);
+          nx = dx / d;
+          ny = dy / d;
+        } else {
+          // Deterministic golden-angle unstack when two enemies share exact coordinates
+          const ang = (i * 2.39996 + j * 1.61803) % TAU;
+          d = 0;
+          nx = Math.cos(ang);
+          ny = Math.sin(ang);
+        }
+
+        const overlap = minD - d;
+        const bPhys = getArchetypePhysics(b);
+        const bSt = String(b.aiState || '');
+        const bAtk = Boolean(
+          b.isBoss ||
+            (b.tokenHeld || 0) > 0 ||
+            bSt === 'approach' ||
+            bSt.includes('windup') ||
+            bSt.includes('strike') ||
+            bSt.endsWith('_act')
+        );
+
+        let wA = bPhys.mass / (aPhys.mass + bPhys.mass);
+        let wB = aPhys.mass / (aPhys.mass + bPhys.mass);
+        if (a.isBoss && !b.isBoss) { wA = 0; wB = 1; }
+        else if (b.isBoss && !a.isBoss) { wA = 1; wB = 0; }
+        else if (aAtk && !bAtk) { wA *= 0.25; wB = 1 - wA; }
+        else if (bAtk && !aAtk) { wB *= 0.25; wA = 1 - wB; }
+
+        const stiffness = pass === 0 ? 0.72 : 0.55;
+        const push = overlap * stiffness;
+        if (wA > 0) {
+          a.x += nx * push * wA;
+          a.y += ny * push * wA;
+        }
+        if (wB > 0) {
+          b.x -= nx * push * wB;
+          b.y -= ny * push * wB;
+        }
+      }
+    }
+    // Re-clamp against arena walls & stone pillars so separation never clips into geometry
+    for (let i = 0; i < sepCount; i++) {
+      const e = enemies[i];
+      if (!e || e.dead || e.hp <= 0 || (e.z || 0) > 20) continue;
+      resolveArenaBoundsAndPillars(e, nctx.arena);
+    }
+  }
+
+    // Update delayed tectonic fissures, smoldering chain-scorch rings & Plague Thurifer miasma waves
   updateEnemyArenaEffects(nctx, dt);
   updateMiasmaWaves(nctx, dt);
 
@@ -10711,7 +12561,7 @@ export function updateEnemiesSystem(ctx, dt) {
   }
 
   for (const proj of nctx.state.projectiles) {
-    if (!proj || proj.friendly || proj.dead || proj.unblockable || proj.tier === 'heavy') {
+    if (!proj || proj.dead || !isProjectileParryable(proj)) {
       continue;
     }
     for (const p of living) {
@@ -11560,5 +13410,362 @@ export function drawEnemyExtraVfx(ctx, g) {
     if (handler && typeof handler.drawExtraVfx === 'function') {
       handler.drawExtraVfx(nctx, e, canvasCtx);
     }
+
+    // 8. Crisp Pixel Charge-Up Animations, Parry-Timing White Flash, Invulnerable Ward & Punish Indicator
+    drawPixelChargeUpVfx(canvasCtx, e, time);
+  }
+
+  // 9. Compact Gritty Pixel "IMMUNE" Micro-Popups (shield spark + small steel tag, zero big text spam)
+  if (Array.isArray(nctx.state.immunePings) && nctx.state.immunePings.length > 0) {
+    canvasCtx.save();
+    canvasCtx.font = '10px "SanctumPixel", monospace';
+    canvasCtx.textAlign = 'left';
+    canvasCtx.textBaseline = 'middle';
+    for (let i = 0; i < nctx.state.immunePings.length; i++) {
+      const ip = nctx.state.immunePings[i];
+      if (!ip || ip.life <= 0) continue;
+      const a = clamp(ip.life / (ip.maxLife || 0.48), 0, 1);
+      const px = Math.round(ip.x);
+      const py = Math.round(ip.y);
+      canvasCtx.globalAlpha = Math.min(1, a * 1.25);
+
+      // Tiny 7x8 dark-outlined pixel shield-deflect icon
+      const sx = px - 22;
+      const sy = py - 4;
+      canvasCtx.fillStyle = '#09070b';
+      canvasCtx.fillRect(sx - 1, sy - 1, 9, 8);
+      canvasCtx.fillRect(sx + 1, sy + 7, 5, 2);
+      canvasCtx.fillStyle = '#8a8086';
+      canvasCtx.fillRect(sx, sy, 7, 6);
+      canvasCtx.fillRect(sx + 2, sy + 6, 3, 2);
+      canvasCtx.fillStyle = '#f8f4f4';
+      canvasCtx.fillRect(sx + 1, sy + 1, 5, 2);
+      canvasCtx.fillStyle = '#f4cc7a';
+      canvasCtx.fillRect(sx + 3, sy + 2, 1, 4);
+
+      // 1px hard dark pixel outline + muted forged-steel "IMMUNE" micro-label
+      canvasCtx.fillStyle = '#09070b';
+      canvasCtx.fillText('IMMUNE', px - 12, py);
+      canvasCtx.fillText('IMMUNE', px - 10, py);
+      canvasCtx.fillText('IMMUNE', px - 11, py - 1);
+      canvasCtx.fillText('IMMUNE', px - 11, py + 1);
+      canvasCtx.fillStyle = a > 0.65 ? '#f8f4f4' : '#d0c8cc';
+      canvasCtx.fillText('IMMUNE', px - 11, py);
+    }
+    canvasCtx.restore();
   }
 }
+
+// Crisp pixel-art charge-up & windup animations matching public/projectiles.js palette
+// (dark #09070b outlines, integer pixel grid, no gradients/glows/blur)
+function drawPixelStarGlint(g, cx, cy, armLen, coreCol, rimCol) {
+  const ix = Math.round(cx);
+  const iy = Math.round(cy);
+  const a = Math.max(2, Math.round(armLen));
+  // Dark pixel outline cross
+  g.fillStyle = '#09070b';
+  g.fillRect(ix - a - 1, iy - 2, (a + 1) * 2 + 1, 5);
+  g.fillRect(ix - 2, iy - a - 1, 5, (a + 1) * 2 + 1);
+  // Colored arms
+  g.fillStyle = rimCol;
+  g.fillRect(ix - a, iy - 1, a * 2 + 1, 3);
+  g.fillRect(ix - 1, iy - a, 3, a * 2 + 1);
+  // Bright pixel core
+  g.fillStyle = coreCol;
+  g.fillRect(ix - 1, iy - 1, 3, 3);
+}
+
+function drawBossPixelShieldPlate(g, cx, cy, hitFlash, accentCol) {
+  const x = Math.round(cx);
+  const y = Math.round(cy);
+  g.fillStyle = '#09070b';
+  g.fillRect(x - 5, y - 6, 11, 10);
+  g.fillRect(x - 3, y + 4, 7, 3);
+  g.fillRect(x - 1, y + 7, 3, 2);
+  g.fillStyle = hitFlash ? '#f8f4f4' : '#585058';
+  g.fillRect(x - 4, y - 5, 9, 8);
+  g.fillRect(x - 2, y + 3, 5, 3);
+  g.fillRect(x, y + 6, 1, 2);
+  g.fillStyle = hitFlash ? '#ffffff' : '#d0c8cc';
+  g.fillRect(x - 3, y - 4, 7, 2);
+  g.fillRect(x - 3, y - 2, 2, 4);
+  g.fillStyle = accentCol;
+  g.fillRect(x - 1, y - 2, 3, 5);
+  g.fillRect(x - 2, y - 1, 5, 2);
+}
+
+function drawPixelChargeUpVfx(g, e, time) {
+  // A. Boss/Warden Invulnerable Phase-Transition Aegis Ward Shield + Overhead Crest
+  if (isBossInvulnerable(e)) {
+    const rem = Math.max(e.invulnTimer || 0, e.phaseRoarTimer || 0);
+    const maxDur = Math.max(0.2, e.invulnMaxTimer || (e.isMajorBoss ? BOSS_INVULN_DURATION : WARDEN_INVULN_DURATION));
+    const remFrac = clamp(rem / maxDur, 0, 1);
+    const prog = 1 - remFrac;
+    const ix = Math.round(e.x);
+    const iy = Math.round(e.y - 10);
+    const baseR = (e.radius || 28) + 16;
+    const targetPhase = e.pendingPhase || Math.min(e.maxPhases || 3, (e.phase || 1) + 1);
+    const accent = targetPhase >= 4 ? '#f4cc7a' : targetPhase === 3 ? '#c79bff' : '#f22038';
+    const hitFlash = (e.immuneFlashTimer || 0) > 0 || Math.floor(time * 14) % 4 === 0;
+
+    // 1. Stepped 20-node Gothic Iron & Rune Pixel Perimeter Barrier
+    const steps = 20;
+    for (let k = 0; k < steps; k++) {
+      const ang = (k / steps) * TAU + time * 1.9;
+      const px = Math.round(ix + Math.cos(ang) * baseR);
+      const py = Math.round(iy + Math.sin(ang) * (baseR * 0.76));
+      g.fillStyle = '#09070b';
+      g.fillRect(px - 3, py - 3, 7, 7);
+      g.fillStyle = hitFlash ? '#f8f4f4' : k % 2 === 0 ? '#d0c8cc' : accent;
+      g.fillRect(px - 2, py - 2, 5, 5);
+      if (k % 5 === 0) {
+        g.fillStyle = '#ffffff';
+        g.fillRect(px - 1, py - 1, 3, 3);
+      }
+    }
+
+    // 2. Four Orbiting Pixel Buckler Shield Plates around the Boss
+    for (let s = 0; s < 4; s++) {
+      const sang = time * 2.4 + (s * TAU) / 4;
+      const sx = ix + Math.cos(sang) * (baseR + 4);
+      const sy = iy + Math.sin(sang) * ((baseR + 4) * 0.76);
+      drawBossPixelShieldPlate(g, sx, sy, hitFlash, accent);
+    }
+
+    // 3. Expanding initial phase-shock ring during first 0.55s
+    if (prog < 0.32) {
+      const burstR = Math.round(baseR + (prog / 0.32) * 56);
+      for (let k = 0; k < 12; k++) {
+        const ang = (k / 12) * TAU;
+        const bx = Math.round(ix + Math.cos(ang) * burstR);
+        const by = Math.round(iy + Math.sin(ang) * (burstR * 0.72));
+        g.fillStyle = '#09070b';
+        g.fillRect(bx - 2, by - 2, 5, 5);
+        g.fillStyle = accent;
+        g.fillRect(bx - 1, by - 1, 3, 3);
+      }
+    }
+
+    // 4. Overhead Pixel Aegis Crest + Shrinking Ward Duration Bar
+    const crestY = iy - (e.radius || 28) * 2 - 22;
+    drawBossPixelShieldPlate(g, ix, crestY, hitFlash, accent);
+    const barW = 28;
+    const fillW = Math.max(2, Math.round(barW * remFrac));
+    g.fillStyle = '#09070b';
+    g.fillRect(ix - (barW >> 1) - 1, crestY + 11, barW + 2, 5);
+    g.fillStyle = '#26202c';
+    g.fillRect(ix - (barW >> 1), crestY + 12, barW, 3);
+    g.fillStyle = hitFlash ? '#ffffff' : '#d0c8cc';
+    g.fillRect(ix - (barW >> 1), crestY + 12, fillW, 3);
+    return;
+  }
+
+  // B. Boss/Warden Punish Window Vulnerable Indicator (golden pixel stagger chevron + cracks)
+  if ((e.punishTimer || 0) > 0 && !e.dead) {
+    const ix = Math.round(e.x);
+    const iy = Math.round(e.y - (e.radius || 20) * 1.75 - 12);
+    const bob = Math.floor(time * 10) % 2 === 0 ? 0 : -2;
+    // Crisp dark-outlined golden pixel chevron pointing down ("PUNISH NOW")
+    g.fillStyle = '#09070b';
+    g.fillRect(ix - 8, iy + bob - 1, 17, 5);
+    g.fillRect(ix - 5, iy + bob + 3, 11, 4);
+    g.fillRect(ix - 2, iy + bob + 6, 5, 3);
+    g.fillStyle = '#f4cc7a';
+    g.fillRect(ix - 7, iy + bob, 15, 3);
+    g.fillRect(ix - 4, iy + bob + 3, 9, 2);
+    g.fillStyle = '#fff4d6';
+    g.fillRect(ix - 1, iy + bob + 5, 3, 2);
+    // Subtle pulsing ground vulnerability ticks
+    const gr = Math.round((e.radius || 22) + 6);
+    for (let k = 0; k < 4; k++) {
+      const a = k * (Math.PI * 0.5) + Math.PI * 0.25;
+      const gx = Math.round(e.x + Math.cos(a) * gr);
+      const gy = Math.round(e.y + 4 + Math.sin(a) * gr * 0.55);
+      g.fillStyle = '#09070b';
+      g.fillRect(gx - 2, gy - 2, 4, 4);
+      g.fillStyle = '#f4cc7a';
+      g.fillRect(gx - 1, gy - 1, 2, 2);
+    }
+  }
+
+  // C. Active Windup / Charge-Up Animations + Consistent ~100ms Pre-Release White Parry Flash
+  const st = String(e.aiState || '');
+  if (!st.includes('windup')) return;
+  const dur = e.windupDuration > 0 ? e.windupDuration : 0.6;
+  const rem = Math.max(0, e.aiTimer || 0);
+  if (rem <= 0) return;
+
+  const prog = clamp(1 - rem / dur, 0, 1);
+  const isParryFlash = rem <= 0.105; // Consistent ~100ms crisp white flash for learnable parry timing
+  const ang =
+    typeof e.strikeAngle === 'number' && !Number.isNaN(e.strikeAngle)
+      ? e.strikeAngle
+      : (e.facing || 1) >= 0
+      ? 0
+      : Math.PI;
+  const reach = (e.radius || 15) + 6;
+  const hx = Math.round(e.x + Math.cos(ang) * reach);
+  const hy = Math.round(e.y - 10 + Math.sin(ang) * (reach * 0.65));
+
+  const type = e.type;
+
+  // 1. Casters: Forming Pixel Sigil Glyph + Inward Pixel Sparks
+  if (
+    type === 'acolyte' ||
+    type === 'chanter' ||
+    type === 'boss_archon' ||
+    type === 'midboss_prior' ||
+    type === 'boss_sovereign'
+  ) {
+    const isViolet = type === 'chanter' || type === 'boss_archon' || type === 'boss_sovereign';
+    const colMid = isViolet ? '#8d54d9' : '#b81226';
+    const colHi = isViolet ? '#c79bff' : '#f22038';
+    const glyphR = Math.max(5, Math.round((1 - prog * 0.55) * (e.isBoss ? 22 : 13)));
+    // 4-point pixel diamond glyph corners snapping inward
+    for (let k = 0; k < 4; k++) {
+      const a = k * (Math.PI * 0.5) + prog * 1.1;
+      const gx = Math.round(hx + Math.cos(a) * glyphR);
+      const gy = Math.round(hy + Math.sin(a) * glyphR);
+      g.fillStyle = '#09070b';
+      g.fillRect(gx - 2, gy - 2, 5, 5);
+      g.fillStyle = prog > 0.6 ? colHi : colMid;
+      g.fillRect(gx - 1, gy - 1, 3, 3);
+    }
+    // Gathering pixel sparks spiraling into the sigil center
+    for (let s = 0; s < 4; s++) {
+      const sp = (prog * 1.8 + s * 0.25) % 1;
+      const sr = Math.round((1 - sp) * (e.isBoss ? 26 : 16));
+      const sa = s * (Math.PI * 0.5) + sp * 2.4;
+      const sx = Math.round(hx + Math.cos(sa) * sr);
+      const sy = Math.round(hy + Math.sin(sa) * sr);
+      g.fillStyle = '#09070b';
+      g.fillRect(sx - 1, sy - 1, 3, 3);
+      g.fillStyle = sp > 0.65 ? '#fff4d6' : colHi;
+      g.fillRect(sx, sy, 2, 2);
+    }
+  }
+  // 2. Crossbow: Crisp Bowstring Draw Tension + Steel Bolt Glint + Sight Ticks
+  else if (type === 'crossbow') {
+    const pull = Math.round(prog * 7);
+    const bx = Math.round(hx - Math.cos(ang) * (4 + pull));
+    const by = Math.round(hy - Math.sin(ang) * (4 + pull));
+    const px = -Math.sin(ang);
+    const py = Math.cos(ang);
+    // Bowstring draw line endpoints
+    const limb = 7;
+    const x1 = Math.round(hx + px * limb);
+    const y1 = Math.round(hy + py * limb);
+    const x2 = Math.round(hx - px * limb);
+    const y2 = Math.round(hy - py * limb);
+    g.save();
+    g.strokeStyle = '#09070b';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(x1, y1);
+    g.lineTo(bx, by);
+    g.lineTo(x2, y2);
+    g.stroke();
+    g.strokeStyle = prog > 0.7 ? '#fff4d6' : '#d0c8cc';
+    g.lineWidth = 1;
+    g.stroke();
+    g.restore();
+    // Steel bolt tip glint + 2 aim ticks
+    drawPixelStarGlint(g, hx, hy, 2 + Math.round(prog * 3), '#ffffff', '#ffd69c');
+    for (let t = 1; t <= 2; t++) {
+      const tx = Math.round(hx + Math.cos(ang) * (t * 22));
+      const ty = Math.round(hy + Math.sin(ang) * (t * 22));
+      g.fillStyle = '#09070b';
+      g.fillRect(tx - 1, ty - 1, 3, 3);
+      g.fillStyle = '#f22038';
+      g.fillRect(tx, ty, 2, 2);
+    }
+  }
+  // 3. Lancer & Sentinels: Lance Tip Glint + Dashed Pixel Ground Line
+  else if (type === 'lancer' || type === 'midboss_sentinels') {
+    const tipX = Math.round(e.x + Math.cos(ang) * (reach + 10));
+    const tipY = Math.round(e.y - 8 + Math.sin(ang) * (reach * 0.65));
+    // Crisp dashed pixel ground line along the charge lane
+    const lineLen = type === 'midboss_sentinels' ? 230 : 185;
+    const step = 14;
+    for (let d = 22; d < lineLen; d += step) {
+      const lx = Math.round(e.x + Math.cos(ang) * d);
+      const ly = Math.round(e.y + 4 + Math.sin(ang) * d);
+      g.fillStyle = '#09070b';
+      g.fillRect(lx - 2, ly - 2, 5, 5);
+      g.fillStyle = prog > 0.72 ? '#fff4d6' : '#f4cc7a';
+      g.fillRect(lx - 1, ly - 1, 3, 3);
+    }
+    // Lance tip 4-point pixel star glint
+    drawPixelStarGlint(g, tipX, tipY, 3 + Math.round(prog * 4), '#ffffff', '#f4cc7a');
+  }
+  // 4. Bomber: Held Pixel Bomb + Sputtering Hopping Fuse Spark
+  else if (type === 'bomber') {
+    const bx = Math.round(e.x + (e.facing || 1) * 7);
+    const by = Math.round(e.y - 24);
+    // Crisp dark-outlined pixel bomb orb
+    g.fillStyle = '#09070b';
+    g.fillRect(bx - 5, by - 5, 10, 10);
+    g.fillStyle = '#3a2d36';
+    g.fillRect(bx - 4, by - 4, 8, 8);
+    g.fillStyle = '#70606b';
+    g.fillRect(bx - 3, by - 3, 3, 3);
+    // Sputtering fuse spark hopping on integer grid
+    const tick = Math.floor(time * 22);
+    const fx = bx + 2 + ((tick % 3) - 1);
+    const fy = by - 6 - (tick % 2);
+    g.fillStyle = '#09070b';
+    g.fillRect(fx - 2, fy - 2, 5, 5);
+    g.fillStyle = tick % 2 === 0 ? '#ffd69c' : '#e86830';
+    g.fillRect(fx - 1, fy - 1, 3, 3);
+    g.fillStyle = '#ffffff';
+    g.fillRect(fx, fy, 1, 1);
+  }
+  // 5. Heavy & Fast Melee / Bosses: Gathering Pixel Sparks into Weapon + Weapon Glint
+  else {
+    const isHeavy =
+      type === 'executioner' ||
+      type === 'knight' ||
+      type === 'shieldbearer' ||
+      type === 'boss_warden' ||
+      type === 'boss_reaper' ||
+      type === 'midboss_gatekeeper' ||
+      type === 'midboss_inquisitor';
+    const rimCol = isHeavy ? '#f4cc7a' : type === 'wraith' ? '#c79bff' : '#f22038';
+    const sparkCount = e.isBoss ? 6 : 4;
+    const maxR = e.isBoss ? 28 : isHeavy ? 20 : 15;
+    for (let s = 0; s < sparkCount; s++) {
+      const sp = (prog * 1.6 + s / sparkCount) % 1;
+      const sr = Math.round((1 - sp) * maxR);
+      const sa = ang + (s - sparkCount * 0.5) * 0.7 + sp * 1.2;
+      const sx = Math.round(hx + Math.cos(sa) * sr);
+      const sy = Math.round(hy + Math.sin(sa) * sr);
+      g.fillStyle = '#09070b';
+      g.fillRect(sx - 1, sy - 1, 3, 3);
+      g.fillStyle = sp > 0.7 ? '#fff4d6' : rimCol;
+      g.fillRect(sx, sy, 2, 2);
+    }
+    if (prog > 0.45) {
+      drawPixelStarGlint(g, hx, hy, isHeavy ? 4 : 3, '#fff4d6', rimCol);
+    }
+  }
+
+  // Consistent ~100ms Pre-Release White Pixel Flash (learnable parry timing cue across all attacks)
+  if (isParryFlash) {
+    const flashArm = e.isBoss ? 9 : 6;
+    drawPixelStarGlint(g, hx, hy, flashArm, '#ffffff', '#fff4d6');
+    // Crisp white pixel ring corner brackets around strike point
+    const br = e.isBoss ? 12 : 8;
+    g.fillStyle = '#09070b';
+    g.fillRect(hx - br - 1, hy - br - 1, 4, 4);
+    g.fillRect(hx + br - 2, hy - br - 1, 4, 4);
+    g.fillRect(hx - br - 1, hy + br - 2, 4, 4);
+    g.fillRect(hx + br - 2, hy + br - 2, 4, 4);
+    g.fillStyle = '#ffffff';
+    g.fillRect(hx - br, hy - br, 2, 2);
+    g.fillRect(hx + br - 1, hy - br, 2, 2);
+    g.fillRect(hx - br, hy + br - 1, 2, 2);
+    g.fillRect(hx + br - 1, hy + br - 1, 2, 2);
+  }
+}
+
+

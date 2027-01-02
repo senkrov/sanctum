@@ -16,7 +16,7 @@ const RUN_TOKEN_REGEX = /^[A-Za-z0-9_-]{8,64}$/;
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_CODE_REGEX = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$/;
-const ARENA_POPUP_REGEX = /^(-\d+|\+\d+ (?:MAX )?HP)$/;
+const ARENA_POPUP_REGEX = /^(-\d+|\+\d+(?: (?:MAX )?HP)?)$/;
 const PLAYER_PALETTES = [
   { slot: 0, slotNumber: 1, id: 'crimson', name: 'Crimson Blade', color: '#ff4f6d' },
   { slot: 1, slotNumber: 2, id: 'azure', name: 'Azure Phantom', color: '#5ce1ff' },
@@ -60,7 +60,7 @@ const HOST_AUTHORITATIVE_COMBAT_KINDS = new Set([
   'enemy_killed',
   'wave_clear'
 ]);
-const PEER_CLAIM_COMBAT_KINDS = new Set(['melee_hit', 'parry_claim', 'pickup_claim']);
+const PEER_CLAIM_COMBAT_KINDS = new Set(['melee_hit', 'parry_claim', 'pickup_claim', 'parry_obs']);
 
 const MAX_WS_BYTES_HOST = 65_536;
 const MAX_WS_BYTES_PEER = 8_192;
@@ -198,6 +198,16 @@ function sanitizePeerActionPayload(msg, clientId, slot) {
   if (typeof msg.power === 'boolean') out.power = msg.power;
   if (typeof msg.empowered === 'boolean') out.empowered = msg.empowered;
   if (endurance !== null) out.endurance = endurance;
+  // Guest parry timing: [projectile netId, seconds to contact at press], sanitized.
+  if (msg.action === 'shield_start' && Array.isArray(msg.leads)) {
+    const leads = [];
+    for (const e of msg.leads.slice(0, 16)) {
+      if (!Array.isArray(e) || typeof e[0] !== 'string' || e[0].length > 40) continue;
+      const lead = clampFinite(e[1], -2, 5);
+      if (lead !== null) leads.push([e[0], Math.round(lead * 1000) / 1000]);
+    }
+    out.leads = leads;
+  }
   return out;
 }
 
@@ -1183,6 +1193,13 @@ export class SanctumLobbyRoom extends DurableObject {
         const outbound = { ...msg };
         if (!isHost) {
           outbound.toHostOnly = true;
+        }
+        if (outbound.kind === 'parry_obs') {
+          // Guest-observed parry timing: projectile id + whole frames between press and displayed contact.
+          if (isHost || typeof outbound.id !== 'string' || outbound.id.length === 0 || outbound.id.length > 40) return;
+          const fbc = outbound.framesBeforeContact;
+          if (typeof fbc !== 'number' || !Number.isInteger(fbc) || fbc < -120 || fbc > 120) return;
+          for (const k of Object.keys(outbound)) if (!['type', 'kind', 'id', 'framesBeforeContact', 'toHostOnly'].includes(k)) delete outbound[k];
         }
 
         if (outbound.kind === 'popup') {

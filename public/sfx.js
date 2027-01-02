@@ -626,6 +626,29 @@ export class SoundEngine {
     });
   }
 
+  /** Dull, short thud for a whiffed parry (window closed without catching anything). */
+  parryWhiff(atTime = null) {
+    const ctx = this.ensure();
+    if (!ctx || !this._canPlay('parryWhiff', 0.12, atTime)) return;
+    this._log('parryWhiff');
+    const t0 = this._time(atTime);
+    this._tone(this.out, { t0, dur: 0.07, f0: 210, f1: 120, amp: 0.07, wave: 'triangle', cat: 'shield', catCap: 2 });
+  }
+
+  /** Guard break: sharp glassy shatter + low thud. */
+  guardBreak(atTime = null) {
+    const ctx = this.ensure();
+    if (!ctx || !this._canPlay('guardBreak', 0.12, atTime)) return;
+    this._log('guardBreak');
+    const t0 = this._time(atTime);
+    this._noiseBurst(this.out, {
+      t0, dur: 0.16, amp: 0.26, bufKey: 'crunch',
+      filterType: 'bandpass', f0: 5200, f1: 900, q: 0.9, cat: 'shield', catCap: 3
+    });
+    this._tone(this.out, { t0, dur: 0.18, f0: 880, f1: 140, amp: 0.2, wave: 'square', cat: 'shield', catCap: 3 });
+    this._tone(this.out, { t0: t0 + 0.02, dur: 0.12, f0: 1320, f1: 330, amp: 0.1, wave: 'pulse12', cat: 'shield', catCap: 3 });
+  }
+
   shieldDeflect(atTime = null) {
     const ctx = this.ensure();
     if (!ctx || !this._canPlay('shieldDeflect', 0.05, atTime)) return;

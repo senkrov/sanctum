@@ -467,7 +467,7 @@ export function serializeWorldSnapshot(state) {
   for (let i = 0; i < players.length; i++) {
     const p = players[i];
     if (!p) continue;
-    outPlayers.push({
+    const plRec = {
       slot: p.slot ?? 0,
       id: p.id || `p${(p.slot ?? 0) + 1}`,
       callsign: p.callsign || p.name || '',
@@ -484,7 +484,17 @@ export function serializeWorldSnapshot(state) {
       inMenu: Boolean(p.inMenu),
       shieldEndurance: round1(p.shieldEndurance ?? 100),
       shieldLockoutTimer: round3(p.shieldLockoutTimer || 0)
-    });
+    };
+    if (p.slowTimer > 0) {
+      plRec.slt = round2(p.slowTimer);
+      plRec.slm = round2(p.slowMult ?? 0.65);
+      if (p.slowMaxTimer > 0) plRec.slx = round2(p.slowMaxTimer);
+    }
+    if (p.poisonTimer > 0) {
+      plRec.pst = round2(p.poisonTimer);
+      if (p.poisonMaxTimer > 0) plRec.psx = round2(p.poisonMaxTimer);
+    }
+    outPlayers.push(plRec);
   }
 
   const outRifts = [];
@@ -584,6 +594,17 @@ export function serializeWorldSnapshot(state) {
     if (e.oneShotFlashTimer > 0) rec.oneShotFlashTimer = round3(e.oneShotFlashTimer);
     if (e.axeStuckTimer > 0) rec.axeStuckTimer = round3(e.axeStuckTimer);
     if (e.staggerTimer > 0) rec.staggerTimer = round3(e.staggerTimer);
+    if (e.phaseRoarTimer > 0) rec.phaseRoarTimer = round3(e.phaseRoarTimer);
+    if (e.invulnerable) rec.invulnerable = true;
+    if (e.invulnTimer > 0) {
+      rec.invulnTimer = round3(e.invulnTimer);
+      if (e.invulnMaxTimer > 0) rec.invulnMaxTimer = round3(e.invulnMaxTimer);
+    }
+    if ((e.pendingPhase || 0) > 0) rec.pendingPhase = e.pendingPhase;
+    if ((e.maxPhases || 1) > 1) rec.maxPhases = e.maxPhases;
+    if (e.immuneFlashTimer > 0) rec.imf = round3(e.immuneFlashTimer);
+    if (e.isBossMinion) rec.bm = true;
+    if (e.punishTimer > 0) rec.punishTimer = round3(e.punishTimer);
     if (e.spawnTimer > 0) {
       rec.spawnTimer = round3(e.spawnTimer);
       rec.maxSpawnTimer = round3(e.maxSpawnTimer || 0.45);
@@ -649,14 +670,45 @@ export function serializeWorldSnapshot(state) {
     };
     projOutIdx++;
     if (p.kind && p.kind !== 'orb') pr.kind = p.kind;
+    if (p.subKind) pr.subKind = p.subKind;
+    else if ((!p.kind || p.kind === 'orb') && p.owner &&
+             (p.owner.isBoss || /^(boss_|midboss_)/.test(p.owner.type || ''))) {
+      pr.subKind = 'boss_orb';
+    }
     if (p.friendly) pr.friendly = true;
     if (p.deflected) pr.deflected = true;
+    if ((p.friendly || p.deflected) && p.ownerSlot != null) pr.os = p.ownerSlot;
+    if (p.bounces > 0) pr.bn = p.bounces;
     if (p.unblockable) pr.unblockable = true;
     if (p.pierce) pr.pierce = true;
     if (p.tier && p.tier !== 'light') pr.tier = p.tier;
     if ((p.radius || 9) !== 9) pr.radius = p.radius;
     if ((p.scale || 2) !== 2) pr.scale = p.scale;
     if ((p.damage || 20) !== 20) pr.damage = p.damage;
+    if (p.curveRate) pr.cr = round3(p.curveRate);
+    if (p.palette) pr.pal = p.palette;
+    if (p.effect) pr.ef = p.effect;
+    if (p.shape) pr.sh = p.shape;
+    if (p.moveType && p.moveType !== 'straight') pr.mv = p.moveType;
+    if (typeof p.parryable === 'boolean') pr.pa = p.parryable ? 1 : 0;
+    if (p.accel) pr.ac = Math.round(p.accel);
+    if (p.maxSpeed) pr.ms = Math.round(p.maxSpeed);
+    if (p.sineAmp) pr.sa = Math.round(p.sineAmp);
+    if (p.sineFreq) pr.sf = round2(p.sineFreq);
+    if (p.sinePhase) pr.sp = round2(p.sinePhase);
+    if (p.boomerangTime) pr.bt = round2(p.boomerangTime);
+    if (Number.isFinite(p.baseAngle) && (p.moveType === 'sine' || p.moveType === 'boomerang')) {
+      pr.ba = round3(p.baseAngle);
+    }
+    if (p.baseSpeed && (p.moveType === 'sine' || p.moveType === 'boomerang' || p.moveType === 'accelerating')) {
+      pr.bs = Math.round(p.baseSpeed);
+    }
+    if (p.homingRate) pr.hr = round2(p.homingRate);
+    if (p.splitCount > 0) {
+      pr.sc = Math.trunc(p.splitCount);
+      if (p.splitTime) pr.st = round2(p.splitTime);
+    }
+    if (p.age > 0) pr.ag = round2(p.age);
     outProj.push(pr);
   }
 
@@ -681,6 +733,7 @@ export function serializeWorldSnapshot(state) {
     mortarOutIdx++;
     if (m.unblockable) mr.unblockable = true;
     if (m.droppedOnDeath) mr.droppedOnDeath = true;
+    if (m.mortarKind) mr.mk = m.mortarKind;
     outMortars.push(mr);
   }
 
@@ -761,6 +814,19 @@ export function interpolateWorldEntities(state, dt) {
   const playersArr = Array.isArray(state.players) ? state.players : null;
   let anyParryWindowNear = false;
 
+  if (Array.isArray(state.immunePings) && state.immunePings.length > 0) {
+    let imWrite = 0;
+    for (let i = 0; i < state.immunePings.length; i++) {
+      const ip = state.immunePings[i];
+      if (!ip) continue;
+      ip.life -= dt;
+      if (ip.life <= 0) continue;
+      ip.y += (ip.vy || -24) * dt;
+      state.immunePings[imWrite++] = ip;
+    }
+    state.immunePings.length = imWrite;
+  }
+
   // 1. Remote Enemies (60fps position dead-reckoning + blending, telegraph timers & HP trails)
   if (Array.isArray(state.enemies)) {
     const enemyBlend = Math.min(1, dt * 20);
@@ -769,12 +835,21 @@ export function interpolateWorldEntities(state, dt) {
 
       e.animTime = (e.animTime || 0) + dt;
       if (e.hurtFlash > 0) e.hurtFlash = Math.max(0, e.hurtFlash - dt);
+      if (e.immuneFlashTimer > 0) e.immuneFlashTimer = Math.max(0, e.immuneFlashTimer - dt);
       if (e.spawnTimer > 0) e.spawnTimer = Math.max(0, e.spawnTimer - dt);
       if (e.aiTimer > 0) e.aiTimer = Math.max(0, e.aiTimer - dt);
       if (e.shadowGlyphTimer > 0) e.shadowGlyphTimer = Math.max(0, e.shadowGlyphTimer - dt);
       if (e.oneShotFlashTimer > 0) e.oneShotFlashTimer = Math.max(0, e.oneShotFlashTimer - dt);
       if (e.axeStuckTimer > 0) e.axeStuckTimer = Math.max(0, e.axeStuckTimer - dt);
       if (e.staggerTimer > 0) e.staggerTimer = Math.max(0, e.staggerTimer - dt);
+      if (e.phaseRoarTimer > 0) e.phaseRoarTimer = Math.max(0, e.phaseRoarTimer - dt);
+      if (e.invulnTimer > 0) {
+        e.invulnTimer = Math.max(0, e.invulnTimer - dt);
+        if (e.invulnTimer <= 0 && (e.phaseRoarTimer || 0) <= 0) {
+          e.invulnerable = false;
+        }
+      }
+      if (e.punishTimer > 0) e.punishTimer = Math.max(0, e.punishTimer - dt);
 
       if (typeof e.hp === 'number') {
         e.hpTrail = lerp(e.hpTrail ?? e.hp, Math.max(0, e.hp), Math.min(1, dt * 4.5));
@@ -814,7 +889,7 @@ export function interpolateWorldEntities(state, dt) {
 
       if (Array.isArray(e.orbitingMoons) && e.orbitingMoons.length > 0) {
         const phase = e.phase || 1;
-        const angSpeed = phase >= 3 ? 2.35 : phase === 2 ? 2.0 : 1.65;
+        const angSpeed = phase >= 4 ? 2.75 : phase === 3 ? 2.35 : phase === 2 ? 2.0 : 1.65;
         for (const moon of e.orbitingMoons) {
           if (!moon) continue;
           moon.angle = ((moon.angle || 0) + dt * angSpeed) % TAU;
@@ -835,11 +910,44 @@ export function interpolateWorldEntities(state, dt) {
     }
   }
 
-  // 2. Remote Projectiles (60fps ballistic projection + error blending)
+  // 2. Remote Projectiles (60fps ballistic projection across all movement families + error blending)
   if (Array.isArray(state.projectiles)) {
     const projBlend = Math.min(1, dt * 24);
     for (const p of state.projectiles) {
       if (!p || p.dead) continue;
+      p.age = (p.age || 0) + dt;
+      const mv = p.moveType || '';
+      if (mv === 'accelerating' && p.accel) {
+        const curSpd = Math.hypot(p.vx || 0, p.vy || 0);
+        const maxSpd = p.maxSpeed || Math.max(540, (p.baseSpeed || curSpd || 220) * 1.9);
+        const nextSpd = Math.min(maxSpd, curSpd + p.accel * dt);
+        const ang = Number.isFinite(p.angle) ? p.angle : Math.atan2(p.vy || 0, p.vx || 1);
+        p.vx = Math.cos(ang) * nextSpd;
+        p.vy = Math.sin(ang) * nextSpd;
+      } else if (mv === 'sine' && p.sineAmp) {
+        if (!Number.isFinite(p.baseAngle)) p.baseAngle = Number.isFinite(p.angle) ? p.angle : Math.atan2(p.vy || 0, p.vx || 1);
+        if (!p.baseSpeed) p.baseSpeed = Math.hypot(p.vx || 0, p.vy || 0) || 230;
+        const freq = p.sineFreq || 7.2;
+        const latV = p.sineAmp * freq * Math.cos(p.age * freq + (p.sinePhase || 0));
+        const cosB = Math.cos(p.baseAngle);
+        const sinB = Math.sin(p.baseAngle);
+        p.vx = cosB * p.baseSpeed - sinB * latV;
+        p.vy = sinB * p.baseSpeed + cosB * latV;
+        p.angle = Math.atan2(p.vy, p.vx);
+      } else if (mv === 'boomerang' && p.boomerangTime) {
+        if (!Number.isFinite(p.baseAngle)) p.baseAngle = Number.isFinite(p.angle) ? p.angle : Math.atan2(p.vy || 0, p.vx || 1);
+        if (!p.baseSpeed) p.baseSpeed = Math.hypot(p.vx || 0, p.vy || 0) || 340;
+        if (p.curveRate) p.baseAngle += p.curveRate * dt;
+        const factor = clamp(1 - p.age / Math.max(0.2, p.boomerangTime), -1.15, 1.0);
+        p.vx = Math.cos(p.baseAngle) * p.baseSpeed * factor;
+        p.vy = Math.sin(p.baseAngle) * p.baseSpeed * factor;
+        if (Math.abs(factor) > 0.04) p.angle = factor >= 0 ? p.baseAngle : p.baseAngle + Math.PI;
+      } else if (p.curveRate && (p.vx || p.vy)) {
+        const spd = Math.hypot(p.vx || 0, p.vy || 0);
+        p.angle = (Number(p.angle) || Math.atan2(p.vy || 0, p.vx || 1)) + p.curveRate * dt;
+        p.vx = Math.cos(p.angle) * spd;
+        p.vy = Math.sin(p.angle) * spd;
+      }
       const vx = Number(p.vx) || 0;
       const vy = Number(p.vy) || 0;
       const ageMs =
@@ -871,7 +979,11 @@ export function interpolateWorldEntities(state, dt) {
         p.life = Math.max(0, p.life - dt);
       }
 
-      if (!anyParryWindowNear && playersArr && !p.friendly && !p.unblockable && p.tier !== 'heavy') {
+      const isParryableProj =
+        !p.friendly &&
+        !p.unblockable &&
+        (p.effect ? p.effect === 'parryable' : p.tier !== 'heavy');
+      if (!anyParryWindowNear && playersArr && isParryableProj) {
         for (let i = 0; i < playersArr.length; i++) {
           const pl = playersArr[i];
           if (pl && !pl.downed && pl.hp > 0 && Math.hypot(p.x - pl.x, p.y - pl.y) < 150) {

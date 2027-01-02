@@ -10,6 +10,42 @@
  *  - Hybrid controls: Laptop Keyboard-Only, Mouse & Keyboard, Mobile Multi-Touch
  * ============================================================================ */
 import { createTitleGateRenderer } from './title-gate.js';
+import {
+  STATUS_EFFECT_CONFIG,
+  setProjectileCacheDpr,
+  updateProjectileTrail,
+  resetProjectileTrail,
+  drawProjectileSprite,
+  drawMortarSprite,
+  drawPixelMortarTelegraph,
+  drawPixelEmberZone,
+  triggerProjectileSpawnPuff,
+  triggerProjectileImpact,
+  updateAndDrawProjectileDecals,
+  getProjectileSparkColor,
+  getProjectileLightRgb,
+  resolveProjectileEffect,
+  resolveProjectileShape,
+  resolveProjectileSizeTier,
+  resolveProjectileMoveType,
+  isProjectileParryable,
+  isProjectileUnblockable,
+  stepProjectileMotion,
+  applyPlayerStatusEffect,
+  tickPlayerStatusEffects,
+  getPlayerSlowMult,
+  clearPlayerStatusEffects,
+  buildProjectileGalleryItems,
+  emitBulletRing,
+  emitSpiralStep,
+  emitAimedBurstPellet,
+  emitShotgunFan,
+  emitBulletWallWithGaps,
+  emitSlowBigOrbs,
+  emitBoomerangVolley,
+  emitSplittingOrb,
+  emitSineWaveFan
+} from './projectiles.js';
 import { MusicEngine, computeLowHealthAudioCurve, DEFAULT_SOUNDPACK_ID } from './music.js';
 import { SoundEngine } from './sfx.js';
 import {
@@ -44,6 +80,16 @@ import {
   collectSustainPickup,
   autoCollectPersistentDrops,
   evaluateEnemyDamageModifiers,
+  BOSS_PER_HIT_CAP_FRAC,
+  BOSS_INVULN_DURATION,
+  computeBossPartyHpScale,
+  getBossPhaseThresholds,
+  computeBossThresholdHps,
+  getBossPerHitCap,
+  isBossInvulnerable,
+  triggerBossImmuneFeedback,
+  checkAndTriggerBossPhaseTransition,
+  seedEnemyRng,
   handleEnemyDeathEffects,
   updateEnemiesSystem,
   drawEnemyTelegraphs,
@@ -2318,6 +2364,9 @@ import {
   const ui = {
     hud: document.getElementById('hud'),
     hudLeft: document.getElementById('hud-left'),
+    hudCenter: document.getElementById('hud-center'),
+    waveHud: document.getElementById('wave-hud'),
+    waveHudText: document.getElementById('wave-hud-text'),
     hpTrack: document.getElementById('hp-track'),
     hpSegments: document.getElementById('hp-segments') || document.querySelector('#hp-track .hp-segments'),
     touchControls: document.getElementById('touch-controls'),
@@ -2363,11 +2412,6 @@ import {
     btnTitleFs: document.getElementById('btn-title-fs'),
     iconTitleFsEnter: document.getElementById('icon-title-fs-enter'),
     iconTitleFsExit: document.getElementById('icon-title-fs-exit'),
-    btnTitleMute: document.getElementById('btn-title-mute'),
-    iconTitleSoundOn: document.getElementById('icon-title-sound-on'),
-    iconTitleSoundOff: document.getElementById('icon-title-sound-off'),
-    iconSoundOn: document.getElementById('icon-sound-on'),
-    iconSoundOff: document.getElementById('icon-sound-off'),
     waveBanner: document.getElementById('wave-banner'),
     bannerSub: document.getElementById('banner-sub'),
     bannerTitle: document.getElementById('banner-title'),
@@ -2375,6 +2419,7 @@ import {
     bossName: document.getElementById('boss-name'),
     bossHpFill: document.getElementById('boss-hp-fill'),
     bossHpTrail: document.getElementById('boss-hp-trail'),
+    bossBarTicks: document.querySelector('#boss-hud .px-bar-ticks'),
     titleScreen: document.getElementById('title-screen'),
     titlePb: document.getElementById('title-pb'),
     pauseScreen: document.getElementById('pause-screen'),
@@ -2409,7 +2454,7 @@ import {
     btnRestartPause: document.getElementById('btn-restart-pause'),
     btnPauseTitle: document.getElementById('btn-pause-title'),
     btnRetry: document.getElementById('btn-retry'),
-    btnMute: document.getElementById('btn-mute'),
+    btnHudSettings: document.getElementById('btn-hud-settings'),
     btnPause: document.getElementById('btn-pause'),
     lobbyScreen: document.getElementById('lobby-screen'),
     lobbyCard: document.getElementById('lobby-card'),
@@ -2455,6 +2500,8 @@ import {
     setMusicVol: document.getElementById('set-music-vol'),
     setMusicVal: document.getElementById('set-music-val'),
     setReduceMotion: document.getElementById('set-reduce-motion'),
+    setStickRow: document.getElementById('set-stick-row'),
+    setStickMode: document.getElementById('set-stick-mode'),
     setFullscreenRow: document.getElementById('set-fullscreen-row'),
     setFullscreenToggle: document.getElementById('set-fullscreen-toggle'),
     rotatePrompt: document.getElementById('rotate-prompt'),
@@ -2477,7 +2524,8 @@ import {
     version: 2,
     sfxVol: 100,
     musicVol: 60,
-    reduceMotion: false
+    reduceMotion: false,
+    stickMode: 'fixed'
   };
   function normalizeVolume(value, fallback = 100) {
     if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -2487,6 +2535,7 @@ import {
   }
   let userSettings = { ...DEFAULT_USER_SETTINGS };
   let settingsReturnScreen = null;
+  let settingsReturnToGame = false;
   let pendingPauseConfirm = null;
   let rotateDismissed = false;
   let fsToastTimer = null;
@@ -2511,6 +2560,7 @@ import {
       }
       userSettings.musicVol = normalizeVolume(parsed.musicVol, 60);
       if (typeof parsed.reduceMotion === 'boolean') userSettings.reduceMotion = parsed.reduceMotion;
+      if (parsed.stickMode === 'floating' || parsed.stickMode === 'fixed') userSettings.stickMode = parsed.stickMode;
       if (
         parsed.version !== 2 ||
         'uiScale' in parsed ||
@@ -2548,6 +2598,20 @@ import {
     if (ui.setSfxVal) ui.setSfxVal.textContent = `${userSettings.sfxVol}%`;
     if (ui.setMusicVol) ui.setMusicVol.value = String(userSettings.musicVol);
     if (ui.setMusicVal) ui.setMusicVal.textContent = `${userSettings.musicVol}%`;
+    if (ui.setStickRow && ui.setStickMode) {
+      const touchDevice = Boolean(
+        (window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches) ||
+        window.location.hash.includes('touch') ||
+        document.body.classList.contains('touch-active')
+      );
+      ui.setStickRow.classList.toggle('hidden', !touchDevice);
+      const floating = userSettings.stickMode === 'floating';
+      ui.setStickMode.textContent = floating ? 'FLOATING' : 'FIXED';
+      ui.setStickMode.setAttribute('aria-pressed', String(floating));
+      ui.setStickMode.classList.toggle('is-on', floating);
+    }
+    document.body.classList.toggle('stick-floating', userSettings.stickMode === 'floating');
+    document.body.classList.toggle('stick-fixed', userSettings.stickMode !== 'floating');
     if (ui.setReduceMotion) {
       ui.setReduceMotion.textContent = userSettings.reduceMotion ? 'ON' : 'OFF';
       ui.setReduceMotion.setAttribute('aria-pressed', String(userSettings.reduceMotion));
@@ -2621,8 +2685,9 @@ import {
     return Boolean(el && !el.classList.contains('hidden'));
   }
 
-  function openSettingsModal(returnScreen) {
+  function openSettingsModal(returnScreen, opts = null) {
     settingsReturnScreen = returnScreen || null;
+    settingsReturnToGame = Boolean(opts && opts.returnToGame);
     if (settingsReturnScreen === ui.pauseScreen && !net.active && state.mode === 'playing') {
       state.mode = 'paused';
     }
@@ -2634,6 +2699,18 @@ import {
 
   function closeSettingsModal() {
     ui.settingsScreen?.classList.add('hidden');
+    if (settingsReturnToGame) {
+      settingsReturnToGame = false;
+      settingsReturnScreen = null;
+      if (net.active) {
+        state.coopMenuOpen = false;
+        syncControlOverlays();
+      } else if (state.mode === 'paused') {
+        state.mode = 'playing';
+        syncControlOverlays();
+      }
+      return;
+    }
     if (settingsReturnScreen) {
       const target = settingsReturnScreen;
       settingsReturnScreen = null;
@@ -3022,6 +3099,7 @@ import {
     enemies: [],
     pickups: [],
     projectiles: [],
+    projDecals: [],
     mortars: [],
     hazardZones: [],
     enemyArenaEffects: [],
@@ -3166,6 +3244,19 @@ import {
       shieldRepressCooldown: 0,
       shieldHitFlash: 0,
       parryDeflectGrace: 0,
+      parryAttemptOpen: false,
+      parryRecovery: 0,
+      parryFlash: 0,
+      parryOpenedAt: -1,
+      parryAllowBonus: 0,
+      slowTimer: 0,
+      slowMaxTimer: 0,
+      slowMult: 1.0,
+      poisonTimer: 0,
+      poisonMaxTimer: 0,
+      poisonTickAccum: 0,
+      poisonTickDmg: STATUS_EFFECT_CONFIG.poison.tickDamage,
+      poisonTickInterval: STATUS_EFFECT_CONFIG.poison.tickInterval,
       animTime: 0,
       afterImageTick: 0
     };
@@ -3271,10 +3362,14 @@ import {
       top.className = 'lobby-avatar-top';
       const youTag = document.createElement('span');
       youTag.className = 'lobby-you-tag hidden';
-      youTag.textContent = 'YOU';
+      youTag.title = 'YOU';
+      youTag.setAttribute('aria-label', 'YOU');
+      youTag.innerHTML = '<svg class="lobby-you-chevron" viewBox="0 0 7 5" width="7" height="5" shape-rendering="crispEdges" aria-hidden="true"><path d="M0 0h7v1H6v1H5v1H4v1H3V3H2V2H1V1H0z" fill="currentColor"/></svg>';
       const roleTag = document.createElement('span');
       roleTag.className = 'lobby-role-tag hidden';
-      roleTag.textContent = 'HOST';
+      roleTag.title = 'HOST';
+      roleTag.setAttribute('aria-label', 'HOST');
+      roleTag.innerHTML = '<svg class="lobby-host-crown" viewBox="0 0 9 6" width="9" height="6" shape-rendering="crispEdges" aria-hidden="true"><rect x="0" y="1" width="1" height="4" fill="currentColor"/><rect x="8" y="1" width="1" height="4" fill="currentColor"/><rect x="4" y="0" width="1" height="4" fill="currentColor"/><rect x="1" y="3" width="7" height="1" fill="currentColor"/><rect x="0" y="5" width="9" height="1" fill="currentColor"/><rect x="2" y="2" width="1" height="1" fill="currentColor"/><rect x="6" y="2" width="1" height="1" fill="currentColor"/></svg>';
       const pingTag = document.createElement('span');
       pingTag.className = 'lobby-slot-ping hidden';
       top.append(youTag, roleTag, pingTag);
@@ -3358,7 +3453,8 @@ import {
         }
       });
 
-      root.append(panel, nameWrap);
+      panel.insertBefore(nameWrap, statusBadge);
+      root.append(panel);
       ui.lobbyRosterList.appendChild(root);
       lobbySlotEls.push({
         slot,
@@ -3542,12 +3638,16 @@ import {
           if (document.activeElement !== rec.nameInput) {
             rec.nameInput.value = callsign;
           }
-          rec.statusBadge.textContent = isReady ? 'READY' : 'TAP READY';
+          rec.statusBadge.textContent = isReady ? 'READY' : 'READY?';
+          rec.statusBadge.classList.toggle('has-check', isReady);
+          rec.statusBadge.classList.toggle('is-prompt', !isReady);
         } else {
           rec.nameInput.classList.add('hidden');
           rec.nameLabel.classList.remove('hidden');
           rec.nameLabel.textContent = callsign;
           rec.statusBadge.textContent = isReady ? 'READY' : 'WAIT';
+          rec.statusBadge.classList.remove('is-prompt');
+          rec.statusBadge.classList.toggle('has-check', isReady);
         }
 
         rec.statusBadge.classList.toggle('ready', isReady);
@@ -3562,7 +3662,8 @@ import {
         rec.nameLabel.classList.add('hidden');
         rec.nameLabel.textContent = '';
         rec.statusBadge.classList.remove('ready');
-        rec.statusBadge.textContent = '+ INVITE';
+        rec.statusBadge.textContent = 'INVITE';
+        rec.statusBadge.classList.remove('is-prompt', 'has-check');
       }
     }
 
@@ -3589,10 +3690,10 @@ import {
       } else if (roster.length > 1) {
         setLobbyRoomHint('PARTY READY — LAUNCH', 'ready');
       } else {
-        setLobbyRoomHint('');
+        setLobbyRoomHint(hostCanLaunch ? 'SOLO — LAUNCH' : '', hostCanLaunch ? 'ready' : '');
       }
     } else if (!net.ready) {
-      setLobbyRoomHint('TAP YOUR CARD TO READY UP', '');
+      setLobbyRoomHint(document.body.classList.contains('touch-active') || input.mode === 'touch' ? 'TAP YOUR CARD TO READY UP' : 'CLICK YOUR CARD TO READY UP', '');
     } else {
       setLobbyRoomHint('READY — WAITING FOR HOST', 'ready');
     }
@@ -3956,12 +4057,28 @@ import {
       target.oneShotFlashTimer = se.oneShotFlashTimer ?? 0;
       target.axeStuckTimer = se.axeStuckTimer ?? 0;
       target.staggerTimer = se.staggerTimer ?? 0;
+      target.phaseRoarTimer = se.phaseRoarTimer ?? 0;
+      target.invulnTimer = se.invulnTimer ?? se.phaseRoarTimer ?? 0;
+      target.invulnMaxTimer =
+        se.invulnMaxTimer ?? (isMajorBoss ? BOSS_INVULN_DURATION : 1.25);
+      target.invulnerable = Boolean(
+        se.invulnerable || target.invulnTimer > 0 || target.phaseRoarTimer > 0
+      );
+      target.pendingPhase = se.pendingPhase ?? 0;
+      target.immuneFlashTimer = Math.max(target.immuneFlashTimer || 0, se.imf ?? 0);
+      target.isBossMinion = Boolean(se.bm ?? target.isBossMinion);
+      target.punishTimer = se.punishTimer ?? 0;
       target.spawnTimer = se.spawnTimer ?? 0;
       target.maxSpawnTimer = se.maxSpawnTimer ?? (isBoss ? 0.6 : 0.45);
       target.parryable = Boolean(se.parryable);
       if (!target.parryable) target._parryClaimed = false;
       target.unblockableMove = Boolean(se.unblockableMove);
       target.phase = se.phase || 1;
+      const thFracs = getBossPhaseThresholds(type);
+      target.phaseThresholds = thFracs ? [...thFracs] : [];
+      target.phaseThresholdHps = computeBossThresholdHps(target.maxHp, type);
+      target.maxPhases =
+        se.maxPhases || (thFracs ? thFracs.length + 1 : 1);
       target.enraged = Boolean(se.enraged);
       target.avenging = Boolean(se.avenging);
       target.sentinelRole = se.sentinelRole || null;
@@ -4101,6 +4218,7 @@ import {
         }
       }
     }
+    updateWaveHud();
 
     // 2. Authoritative Player Vitals (including local player HP, downed, reviveProgress)
     if (Array.isArray(snap.players)) {
@@ -4146,6 +4264,22 @@ import {
           ) {
             player.empowered = ps.empowered;
           }
+          if (typeof ps.slt === 'number' && ps.slt > 0) {
+            player.slowTimer = ps.slt;
+            player.slowMult = typeof ps.slm === 'number' ? ps.slm : STATUS_EFFECT_CONFIG.slow.speedMult;
+            player.slowMaxTimer = typeof ps.slx === 'number' ? ps.slx : Math.max(player.slowMaxTimer || 0, ps.slt);
+          } else {
+            player.slowTimer = 0;
+            player.slowMaxTimer = 0;
+            player.slowMult = 1.0;
+          }
+          if (typeof ps.pst === 'number' && ps.pst > 0) {
+            player.poisonTimer = ps.pst;
+            player.poisonMaxTimer = typeof ps.psx === 'number' ? ps.psx : Math.max(player.poisonMaxTimer || 0, ps.pst);
+          } else {
+            player.poisonTimer = 0;
+            player.poisonMaxTimer = 0;
+          }
         } else {
           if (typeof ps.maxHp === 'number' && ps.maxHp > 0) pl.maxHp = ps.maxHp;
           if (typeof ps.hp === 'number') {
@@ -4158,6 +4292,22 @@ import {
           if (typeof ps.reviveRescuers === 'number' && !(peerRecentlyRevived && ps.downed)) pl.reviveRescuers = ps.reviveRescuers;
           if (typeof ps.empowered === 'boolean') pl.empowered = ps.empowered;
           if (typeof ps.inMenu === 'boolean') pl.inMenu = ps.inMenu;
+          if (typeof ps.slt === 'number' && ps.slt > 0) {
+            pl.slowTimer = ps.slt;
+            pl.slowMult = typeof ps.slm === 'number' ? ps.slm : STATUS_EFFECT_CONFIG.slow.speedMult;
+            pl.slowMaxTimer = typeof ps.slx === 'number' ? ps.slx : Math.max(pl.slowMaxTimer || 0, ps.slt);
+          } else {
+            pl.slowTimer = 0;
+            pl.slowMaxTimer = 0;
+            pl.slowMult = 1.0;
+          }
+          if (typeof ps.pst === 'number' && ps.pst > 0) {
+            pl.poisonTimer = ps.pst;
+            pl.poisonMaxTimer = typeof ps.psx === 'number' ? ps.psx : Math.max(pl.poisonMaxTimer || 0, ps.pst);
+          } else {
+            pl.poisonTimer = 0;
+            pl.poisonMaxTimer = 0;
+          }
           if (!pl._netLastUpdate || now - pl._netLastUpdate > 140) {
             if (typeof ps.x === 'number' && typeof ps.y === 'number') {
               pl._netTargetX = ps.x;
@@ -4292,8 +4442,15 @@ import {
           cur.y = sp.y;
         }
         cur.kind = sp.kind || 'orb';
+        cur.subKind = sp.subKind || '';
         cur.friendly = Boolean(sp.friendly);
         cur.deflected = Boolean(sp.deflected);
+        if (sp.netId && state.projOutcomes && state.projOutcomes.get(sp.netId) === 'parry') {
+          cur.friendly = true;
+          cur.deflected = true;
+        }
+        if (sp.os != null) cur.ownerSlot = sp.os;
+        cur.bounces = sp.bn || 0;
         cur.unblockable = Boolean(sp.unblockable);
         cur.pierce = Boolean(sp.pierce);
         cur.tier = sp.tier || 'light';
@@ -4303,6 +4460,27 @@ import {
         cur.radius = sp.radius || 9;
         cur.scale = sp.scale || 2;
         cur.damage = sp.damage || 20;
+        cur.curveRate = sp.cr || 0;
+        cur.palette = sp.pal || null;
+        if (sp.ef) cur.effect = sp.ef;
+        else delete cur.effect;
+        if (sp.sh) cur.shape = sp.sh;
+        else delete cur.shape;
+        cur.moveType = sp.mv || 'straight';
+        if (sp.pa === 1 || sp.pa === 0) cur.parryable = sp.pa === 1;
+        else delete cur.parryable;
+        cur.accel = sp.ac || 0;
+        cur.maxSpeed = sp.ms || 0;
+        cur.sineAmp = sp.sa || 0;
+        cur.sineFreq = sp.sf || 0;
+        cur.sinePhase = sp.sp || 0;
+        cur.boomerangTime = sp.bt || 0;
+        if (typeof sp.ba === 'number') cur.baseAngle = sp.ba;
+        if (typeof sp.bs === 'number') cur.baseSpeed = sp.bs;
+        cur.homingRate = sp.hr || 0;
+        cur.splitCount = sp.sc || 0;
+        if (typeof sp.st === 'number') cur.splitTime = sp.st;
+        if (typeof sp.ag === 'number') cur.age = sp.ag;
         cur.life = sp.life ?? 1;
         cur.dead = false;
         if (!(cur.hitIds instanceof Set)) cur.hitIds = new Set();
@@ -4345,6 +4523,7 @@ import {
           cur.blastRadius = sm.blastRadius || 64;
           cur.unblockable = Boolean(sm.unblockable);
           cur.droppedOnDeath = Boolean(sm.droppedOnDeath);
+          cur.mortarKind = sm.mk || '';
           cur.playerDamage = cur.playerDamage ?? 28;
           cur.enemyDamage = cur.enemyDamage ?? (cur.droppedOnDeath ? 46 : 0);
           cur.hazardRadius = cur.hazardRadius ?? Math.round(cur.blastRadius * 0.76);
@@ -4424,9 +4603,24 @@ import {
 
       case 'shield_start': {
         peer.attackState = 'none';
+        peer.parryLeads = null;
+        if (net.isHost && Array.isArray(msg.leads)) {
+          const leads = new Map();
+          for (const e of msg.leads.slice(0, 16)) {
+            if (Array.isArray(e) && typeof e[0] === 'string' && typeof e[1] === 'number' && Number.isFinite(e[1])) leads.set(e[0], e[1]);
+          }
+          peer.parryLeads = leads;
+        }
         peer.shieldActive = true;
         peer.shieldHoldElapsed = 0;
-        peer.shieldPowerWindow = msg.power ? 0.13 : 0;
+        peer.shieldPowerWindow = 0;
+        peer.parryAttemptOpen = false;
+        if (msg.power && (peer.parryRecovery || 0) <= 0) {
+          // Guest pressed slightly earlier than the host sees it: credit RTT/2 (max 60ms).
+          openParryWindow(peer, net.isHost ? parryLagAllowance(peer) : 0, net.isHost ? parryPeerHalfRtt(peer) : 0);
+          if (net.isHost) markProjectilesAlreadyInsideGuard(peer);
+          if (net.isHost) resolvePendingParryHits(peer);
+        }
         if (typeof msg.endurance === 'number') peer.shieldEndurance = msg.endurance;
         sfx.parryStance();
         if (net.isHost && peer.shieldPowerWindow > 0) {
@@ -4438,6 +4632,7 @@ import {
       case 'shield_drop': {
         peer.shieldActive = false;
         peer.shieldPowerWindow = 0;
+        closeParryAttempt(peer, true);
         if (typeof msg.endurance === 'number') peer.shieldEndurance = msg.endurance;
         break;
       }
@@ -4603,6 +4798,13 @@ import {
         return;
       }
 
+      if (msg.kind === 'parry_obs') {
+        if (!net.isHost) return;
+        const observer = findPlayerBySlotOrClientId(msg.senderSlot, msg.senderId);
+        if (observer) hostReceiveParryObs(observer, msg.id, msg.framesBeforeContact);
+        return;
+      }
+
       if (msg.kind === 'parry_claim') {
         const peer = findPlayerBySlotOrClientId(msg.senderSlot, msg.senderId);
         if (!peer || peer.downed || peer.hp <= 0) return;
@@ -4611,7 +4813,10 @@ import {
           const proj = state.projectiles.find(
             (pr) => pr && !pr.dead && !pr.friendly && pr.netId === msg.projNetId
           );
-          if (proj && !proj.unblockable && proj.tier !== 'heavy') {
+          // Guest-local projectile claims are no longer trusted: the host alone resolves
+          // projectile outcomes (with lag compensation), so a claim can never add a reflect
+          // on top of a hit the host already applied.
+          if (proj && isProjectileParryable(proj) && parryWindowOpen(peer)) {
             proj.friendly = true;
             proj.deflected = true;
             proj.attacker = peer;
@@ -4671,19 +4876,64 @@ import {
       case 'player_damaged': {
         const target = findPlayerBySlotOrClientId(msg.targetSlot, msg.targetClientId);
         if (!target) break;
+        if (msg.projNetId && state.projOutcomes) {
+          const prior = state.projOutcomes.get(msg.projNetId);
+          if (prior === 'parry' || prior === 'guard') break; // stale damage for a shot already resolved safely
+        }
+        if (msg.projNetId) target._hurtProjId = msg.projNetId;
         const dmg = Math.max(1, Math.round(Number(msg.dmg) || 1));
         const unblockable = Boolean(msg.unblockable);
+        const isDot = Boolean(msg.isDot);
+        const effect = typeof msg.effect === 'string' ? msg.effect : null;
         if (typeof msg.maxHp === 'number') target.maxHp = msg.maxHp;
         if (typeof msg.hp === 'number') target.hp = msg.hp;
         if (typeof msg.downed === 'boolean') target.downed = msg.downed;
+
+        if (typeof msg.slowTimer === 'number' && msg.slowTimer > 0) {
+          target.slowTimer = Math.max(target.slowTimer || 0, msg.slowTimer);
+          target.slowMaxTimer = Math.max(target.slowMaxTimer || 0, msg.slowMaxTimer || msg.slowTimer);
+          target.slowMult = typeof msg.slowMult === 'number' ? msg.slowMult : STATUS_EFFECT_CONFIG.slow.speedMult;
+        }
+        if (typeof msg.poisonTimer === 'number' && msg.poisonTimer > 0) {
+          target.poisonTimer = Math.max(target.poisonTimer || 0, msg.poisonTimer);
+          target.poisonMaxTimer = Math.max(target.poisonMaxTimer || 0, msg.poisonMaxTimer || msg.poisonTimer);
+        }
+
+        if (isDot) {
+          spawnPixels(target.x, target.y - 6, 4, '#7ae858', 95);
+          spawnText(target.x, target.y - 14, `-${dmg}`, '#7ae858', 11);
+          if (target.downed) {
+            target.hp = 0;
+            target.shieldActive = false;
+            target.attackState = 'none';
+            target.dashTimer = 0;
+            clearPlayerStatusEffects(target);
+          }
+          break;
+        }
+
         target.hurtFlash = 0.24;
         target.iframes = 0.75;
+
+        const hitCol = unblockable
+          ? '#f7d884'
+          : effect === 'poison'
+          ? '#7ae858'
+          : effect === 'slow'
+          ? '#c79bff'
+          : '#ff4f6d';
 
         sfx.hurt();
         if (target === player) {
           triggerHudHitJolt();
           subtleFlash(
-            unblockable ? 'rgba(205, 48, 255, 0.36)' : 'rgba(210, 16, 40, 0.34)',
+            unblockable
+              ? 'rgba(246, 212, 126, 0.36)'
+              : effect === 'poison'
+              ? 'rgba(62, 168, 58, 0.28)'
+              : effect === 'slow'
+              ? 'rgba(138, 76, 216, 0.30)'
+              : 'rgba(210, 16, 40, 0.34)',
             0.8,
             clamp((dmg || 20) / Math.max(1, target.maxHp || 100), 0.1, 1)
           );
@@ -4695,25 +4945,14 @@ import {
             player.vy += Math.sin(kbAng) * (dmg >= 45 ? 240 : 195);
           }
         }
-        spawnPixels(
-          target.x,
-          target.y,
-          dmg >= 45 ? 14 : 9,
-          unblockable ? '#f0b8ff' : '#ff4f6d',
-          195
-        );
-        spawnText(
-          target.x,
-          target.y - 14,
-          `-${dmg}`,
-          unblockable ? '#f0b8ff' : '#ff4f6d',
-          dmg >= 45 ? 14 : 12
-        );
+        spawnPixels(target.x, target.y, dmg >= 45 ? 14 : 9, hitCol, 195);
+        spawnText(target.x, target.y - 14, `-${dmg}`, hitCol, dmg >= 45 ? 14 : 12);
         if (target.downed) {
           target.hp = 0;
           target.shieldActive = false;
           target.attackState = 'none';
           target.dashTimer = 0;
+          clearPlayerStatusEffects(target);
         }
         break;
       }
@@ -4763,6 +5002,47 @@ import {
           if (target === player) addShake(msg.heavy ? 3 : 1.5);
           spawnPixels(target.x, target.y - 6, msg.heavy ? 9 : 5, getShieldBubbleColor(target), 165);
         }
+        break;
+      }
+
+      case 'proj_outcome': {
+        if (net.isHost) break;
+        const id = msg.projNetId;
+        if (!id) break;
+        if (!state.projOutcomes) state.projOutcomes = new Map();
+        const outcome = String(msg.outcome || '');
+        state.projOutcomes.set(id, outcome);
+        if (state.projOutcomes.size > 256) {
+          const first = state.projOutcomes.keys().next().value;
+          state.projOutcomes.delete(first);
+        }
+        const target = findPlayerBySlotOrClientId(msg.targetSlot, msg.targetClientId);
+        const proj = state.projectiles.find((pr) => pr && pr.netId === id);
+        if (outcome === 'parry' || outcome === 'guard') {
+          // A parry/guard never hurts: cancel any hurt flash/HP dip shown for this id.
+          if (target && target._hurtProjId === id) {
+            target.hurtFlash = 0;
+            target._hurtProjId = null;
+            if (typeof msg.hp === 'number' && msg.hp > target.hp) target.hp = msg.hp;
+          }
+          if (proj && outcome === 'parry' && !proj.deflected) {
+            proj.friendly = true;
+            proj.deflected = true;
+            if (msg.targetSlot != null) proj.ownerSlot = msg.targetSlot;
+          }
+        }
+        break;
+      }
+
+      case 'player_parry_undo': {
+        const target = findPlayerBySlotOrClientId(msg.targetSlot, msg.targetClientId);
+        if (!target) break;
+        if (typeof msg.hp === 'number' && msg.hp > target.hp) {
+          target.hp = msg.hp;
+          target.downed = false;
+        }
+        if (typeof msg.endurance === 'number') target.shieldEndurance = msg.endurance;
+        target.hurtFlash = 0;
         break;
       }
 
@@ -4833,6 +5113,7 @@ import {
           state.pickups = state.pickups.filter((p) => p && p.id !== msg.pickupId);
         }
         if (target) {
+          const prevHp = typeof target.hp === 'number' ? target.hp : null;
           if (typeof msg.maxHp === 'number' && msg.maxHp > 0) target.maxHp = msg.maxHp;
           if (typeof msg.hp === 'number') {
             target.hp = msg.hp;
@@ -4846,12 +5127,30 @@ import {
             spawnPixels(fxX, fxY, 10, '#ff4f6d', 165);
             spawnText(target.x, target.y - 26, '+10 MAX HP', '#f4cc7a', 13);
           } else {
-            const def = PICKUP_DEFS[msg.itemId] || PICKUP_DEFS.hp_orb;
-            const healAmt = Math.max(1, Math.round(Number(msg.healAmount) || def.healAmount || 10));
-            const col = def.id === 'hp_heart' ? '#ff6b86' : def.color || '#7df4a8';
-            sfx.pickup(false);
-            spawnPixels(fxX, fxY, 12, col, 165);
-            spawnText(target.x, target.y - 26, `+${healAmt} HP`, col, 12);
+            const def = PICKUP_DEFS[msg.itemId] || PICKUP_DEFS.small_potion;
+            const isLarge = def.id === 'large_potion' || Boolean(def.healFull);
+            let healed;
+            if (typeof msg.healed === 'number' && Number.isFinite(msg.healed)) {
+              healed = Math.max(0, Math.round(msg.healed));
+            } else if (typeof msg.hp === 'number' && prevHp !== null) {
+              healed = Math.max(0, Math.round(msg.hp - prevHp));
+            } else {
+              healed = Math.max(0, Math.round(Number(msg.healAmount) || def.healAmount || 25));
+            }
+            if (isLarge) {
+              if (typeof sfx.pickupVial === 'function') sfx.pickupVial();
+              else sfx.pickup(true);
+              spawnPixels(fxX, fxY, 14, '#f4cc7a', 180);
+              spawnPixels(fxX, fxY, 10, '#62f088', 155);
+            } else {
+              if (typeof sfx.pickupOrb === 'function') sfx.pickupOrb();
+              else sfx.pickup(false);
+              spawnPixels(fxX, fxY, 10, '#62f088', 155);
+            }
+            if (healed > 0) {
+              const isCoop = Boolean(net.active || state.players.length > 1);
+              spawnText(target.x, target.y - (isCoop ? 54 : 26), `+${healed}`, '#62f088', 16);
+            }
           }
         }
         break;
@@ -4861,6 +5160,19 @@ import {
         const enemy = state.enemies.find((e) => e && e.id === msg.enemyId);
         const x = enemy ? enemy.x : msg.x || 0;
         const y = enemy ? enemy.y : msg.y || 0;
+        if (msg.immune) {
+          if (enemy) enemy.immuneFlashTimer = 0.18;
+          if (msg.attackerSlot !== player.slot && enemy) {
+            sfx.shieldDeflect();
+            triggerBossImmuneFeedback(
+              getEngineEnemyCtx(),
+              enemy,
+              Number(msg.hitAngle) || 0,
+              {}
+            );
+          }
+          break;
+        }
         if (enemy) {
           if (typeof msg.hp === 'number') enemy.hp = msg.hp;
           enemy.hurtFlash = 0.12;
@@ -4950,14 +5262,21 @@ import {
           const def = buildWaveDefinition(nextWaveNum, getEffectivePartySize());
           state.currentWaveDef = def;
           state.currentWaveTitle = def.title;
-          state.currentWaveIsBoss = Boolean(def.isBossWave);
-          state.currentWaveIsWarden = Boolean(def.isWardenWave);
+          state.currentWaveIsBoss =
+            typeof msg.currentWaveIsBoss === 'boolean'
+              ? msg.currentWaveIsBoss
+              : Boolean(def.isBossWave);
+          state.currentWaveIsWarden =
+            typeof msg.currentWaveIsWarden === 'boolean'
+              ? msg.currentWaveIsWarden
+              : Boolean(def.isWardenWave);
           state.pendingGroups = def.groups.map((g, gIdx) => ({
             ...g,
             groupIndex: g.groupIndex ?? gIdx,
             spawned: false
           }));
           showWaveBannerForIndex(nextIdx, def.title);
+          updateWaveHud();
         }
         break;
       }
@@ -5444,7 +5763,7 @@ import {
       }
     }
     ui.btnFullscreen?.classList.remove('btn-intro-hidden', 'btn-intro-lock');
-    ui.btnMute?.classList.remove('btn-intro-hidden', 'btn-intro-lock');
+    ui.btnHudSettings?.classList.remove('btn-intro-hidden', 'btn-intro-lock');
     ui.btnPause?.classList.remove('btn-intro-hidden', 'btn-intro-lock');
   }
 
@@ -5480,9 +5799,9 @@ import {
       ui.btnFullscreen.classList.remove('btn-intro-lock');
       ui.btnFullscreen.classList.add('btn-intro-hidden');
     }
-    if (ui.btnMute) {
-      ui.btnMute.classList.remove('btn-intro-lock');
-      ui.btnMute.classList.add('btn-intro-hidden');
+    if (ui.btnHudSettings) {
+      ui.btnHudSettings.classList.remove('btn-intro-lock');
+      ui.btnHudSettings.classList.add('btn-intro-hidden');
     }
     if (ui.btnPause) {
       ui.btnPause.classList.remove('btn-intro-lock');
@@ -5988,6 +6307,9 @@ import {
     const hasSpawnParam = params.has('spawn') && String(params.get('spawn') || '').trim() !== '';
     const hasEliteParam = params.has('elite') && String(params.get('elite') || '').trim() !== '';
     const hasCountParam = params.has('count') && String(params.get('count') || '').trim() !== '';
+    const hasSeedParam = params.has('seed') && String(params.get('seed') || '').trim() !== '';
+    const projGalleryRaw = String(params.get('projgallery') || '').trim().toLowerCase();
+    const projGallery = projGalleryRaw === '1' || projGalleryRaw === 'true' || projGalleryRaw === 'yes';
 
     let bossHashNum = null;
     if (/boss5/i.test(rawHash)) bossHashNum = 5;
@@ -6036,11 +6358,21 @@ import {
       }
     }
 
+    let seed = null;
+    if (hasSeedParam) {
+      const parsedSeed = parseInt(params.get('seed'), 10);
+      if (Number.isFinite(parsedSeed)) {
+        seed = parsedSeed;
+      }
+    }
+
     const isDebug = Boolean(
       hasWaveParam ||
       hasSpawnParam ||
       hasEliteParam ||
       hasCountParam ||
+      hasSeedParam ||
+      projGallery ||
       bossHashNum !== null ||
       wardenHashNum !== null
     );
@@ -6051,7 +6383,9 @@ import {
       wave,
       spawnList,
       elite,
+      seed,
       count,
+      projGallery,
       bossHashNum,
       wardenHashNum
     };
@@ -6148,6 +6482,7 @@ import {
     pl.shieldRepressCooldown = 0;
     pl.shieldHitFlash = 0;
     pl.parryDeflectGrace = 0;
+    clearPlayerStatusEffects(pl);
   }
 
   function startNewRun(arg1 = false, arg2 = false) {
@@ -6212,6 +6547,7 @@ import {
     state.runToken = generateRunToken();
     state.debugRun = Boolean(isDebug || state.stickyDebugUrl || urlDebug);
     state.sandboxEmptyHold = false;
+    state.projGalleryMode = false;
     state.submittedRun = false;
     state.lastSubmittedId = 0;
     state.lastSubmittedRank = 0;
@@ -6462,6 +6798,8 @@ import {
       clearRoomQueryFromUrl();
     }
     hidePauseConfirm();
+    settingsReturnToGame = false;
+    settingsReturnScreen = null;
     state.mode = 'title';
     state.coopMenuOpen = false;
     syncMusicState();
@@ -6492,6 +6830,34 @@ import {
     state.stickyDebugUrl = true;
     state.debugRun = true;
 
+    if (cfg.projGallery) {
+      startNewRun(true);
+      state.debugRun = true;
+      state.projGalleryMode = true;
+      state.sandboxEmptyHold = true;
+      state.enemies = [];
+      state.spawnRifts = [];
+      state.mortars = [];
+      state.hazardZones = [];
+      state.enemyArenaEffects = [];
+      state.miasmaWaves = [];
+      state.pendingGroups = [];
+      ARENA.pillars = [];
+      paintBaseArenaFloor(
+        { ...ARENA_LAYOUTS[0], pillars: [] },
+        0
+      );
+      player.x = 132;
+      player.y = ARENA.h - 108;
+      player.facing = 1;
+      state.projectiles = buildProjectileGalleryItems(ARENA.w, ARENA.h);
+      state.waveBannerTimer = 0;
+      ui.waveBanner.classList.add('hidden');
+      ui.bossHud.classList.add('hidden');
+      updateHud();
+      return true;
+    }
+
     if (cfg.bossHashNum !== null && cfg.wave === null && cfg.spawnList.length === 0 && !cfg.hasSpawnParam) {
       jumpToBossWave(cfg.bossHashNum);
       return true;
@@ -6514,6 +6880,9 @@ import {
     state.enemyArenaEffects = [];
     state.miasmaWaves = [];
     state.waveIndex = targetWaveIdx;
+    if (cfg.seed !== null && cfg.seed !== undefined) {
+      seedEnemyRng(state, cfg.seed);
+    }
 
     if (cfg.spawnList.length > 0) {
       const arenaRes = applyArenaLayoutForWave(ARENA, state.players, waveNumber);
@@ -6584,9 +6953,11 @@ import {
     return true;
   }
 
-  function jumpToBossWave(bossNum = 4) {
+  function jumpToBossWave(bossNum = 4, seed = null) {
     const clampedNum = clamp(Math.round(Number(bossNum) || 4), 1, 5);
     const targetWaveIdx = clampedNum * 10 - 1; // Waves 10, 20, 30, 40, 50
+    const cfg = parseDebugSandboxConfig();
+    const effSeed = seed !== null && seed !== undefined ? seed : cfg.seed;
     state.debugRun = true;
     startNewRun(true);
     state.debugRun = true;
@@ -6595,13 +6966,18 @@ import {
     state.projectiles = [];
     state.mortars = [];
     state.waveIndex = targetWaveIdx;
+    if (effSeed !== null && effSeed !== undefined) {
+      seedEnemyRng(state, effSeed);
+    }
     beginWave(targetWaveIdx);
     updateHud();
   }
 
-  function jumpToWardenWave(wardenNum = 1) {
+  function jumpToWardenWave(wardenNum = 1, seed = null) {
     const clampedNum = clamp(Math.round(Number(wardenNum) || 1), 1, 5);
     const targetWaveIdx = (clampedNum - 1) * 10 + 4; // Waves 5, 15, 25, 35, 45
+    const cfg = parseDebugSandboxConfig();
+    const effSeed = seed !== null && seed !== undefined ? seed : cfg.seed;
     state.debugRun = true;
     startNewRun(true);
     state.debugRun = true;
@@ -6610,6 +6986,9 @@ import {
     state.projectiles = [];
     state.mortars = [];
     state.waveIndex = targetWaveIdx;
+    if (effSeed !== null && effSeed !== undefined) {
+      seedEnemyRng(state, effSeed);
+    }
     beginWave(targetWaveIdx);
     updateHud();
   }
@@ -6673,6 +7052,7 @@ import {
     if (!def.isBossWave && !def.isWardenWave) {
       ui.bossHud.classList.add('hidden');
     }
+    updateWaveHud();
   }
 
   function pickPerimeterSpawn(preferBossSpot = false) {
@@ -6776,22 +7156,30 @@ import {
 
   function collectPickup(p, collector = player) {
     if (!p || p.collected || !canPlayerCollectPickup(p, collector)) return false;
+    const prevHp = typeof collector?.hp === 'number' ? collector.hp : (collector?.maxHp || 100);
     const prevMaxHp = collector?.maxHp || 100;
-    const def = p.def || PICKUP_DEFS[p.itemId] || PICKUP_DEFS.hp_orb;
+    const def = p.def || PICKUP_DEFS[p.itemId] || PICKUP_DEFS.small_potion;
     const ok = collectSustainPickup(getEngineEnemyCtx(), p, collector);
     if (ok && net.active && net.isHost && collector) {
       const crimsonMastery = collector.maxHp > prevMaxHp;
-      net.sendCombatEvent('pickup_collected', {
+      const healed =
+        typeof p.healedAmount === 'number'
+          ? Math.max(0, Math.round(p.healedAmount))
+          : Math.max(0, Math.round(collector.hp - prevHp));
+      const payload = {
         pickupId: p.id,
         itemId: def.id,
         targetSlot: collector.slot,
         hp: collector.hp,
         maxHp: collector.maxHp,
         crimsonMastery,
-        healAmount: def.healAmount || 10,
+        healed,
+        healAmount: healed,
         x: Math.round(p.x),
         y: Math.round(p.y)
-      });
+      };
+      if (collector.clientId) payload.targetClientId = collector.clientId;
+      net.sendCombatEvent('pickup_collected', payload);
     }
     return ok;
   }
@@ -6952,6 +7340,72 @@ import {
     }
   }
 
+  // Perfect parry: timed press. Window is ~110ms (7 frames at 60fps) from the shield press.
+  const PARRY_WINDOW = 0.125;
+  // After a whiffed parry (window closed with nothing parried) no new parry for 300ms.
+  const PARRY_WHIFF_RECOVERY = 0.3;
+  // Guard break: shield shatters, the hit lands in full, no guard/parry for 300ms.
+  const GUARD_BREAK_STUN = 0.3;
+  // Co-op latency allowance for a guest's parry: RTT/2, capped at 60ms.
+  const PARRY_LAG_COMP_CAP = 0.06;
+
+  function parryPeerHalfRtt(pl) {
+    if (!net.active || !net.isHost || !pl || pl === player) return 0;
+    let ping = 0;
+    const roster = Array.isArray(net.roster) ? net.roster : [];
+    const m = roster.find(
+      (r) => r && ((pl.clientId && r.clientId === pl.clientId) || (typeof r.slot === 'number' && r.slot === pl.slot))
+    );
+    if (m && typeof m.pingMs === 'number') ping = m.pingMs;
+    return Math.max(0, ping / 2000);
+  }
+
+  function parryLagAllowance(pl) {
+    return Math.min(PARRY_LAG_COMP_CAP, parryPeerHalfRtt(pl));
+  }
+
+  // How long a guest-targeted projectile outcome is held: the estimated one-way delay,
+  // at least the credit allowance, capped at 200ms. The outcome is decided once, at the end.
+  function parryPendingHold(pl) {
+    if (!net.active || !net.isHost || !pl || pl === player) return 0;
+    // A guest reacts to a view that is one-way late and its press takes another one-way
+    // trip back, so the press can arrive up to ~RTT after host contact. Hold that long.
+    // Measured: roster pingMs tracks the one-way delay, so RTT ~= 2 * pingMs.
+    // The guest reports what it saw only once the shot reaches contact on its screen, which is
+    // after the press (up to 6 frames) and after its own display delay, so the hold is at least
+    // 220ms (0ms-lag observations arrived ~83ms after host contact; 120ms lag needs ~RTT + delay).
+    return Math.min(0.45, Math.max(4 * parryPeerHalfRtt(pl) + 0.05, 0.22, parryLagAllowance(pl)));
+  }
+
+  // allowance = credited RTT/2 (capped). halfRtt = estimated one-way delay.
+  // The window is anchored at the estimated press moment on the host clock, and may run
+  // at most `allowance` past the normal end, so the host-side remainder is shortened when
+  // the message itself arrived late.
+  function openParryWindow(pl, allowance = 0, halfRtt = allowance) {
+    const remaining = Math.max(0, Math.min(PARRY_WINDOW, PARRY_WINDOW + allowance - halfRtt));
+    pl.shieldPowerWindow = remaining;
+    pl.parryAttemptOpen = remaining > 0;
+    pl.parryOpenedAt = state.time - halfRtt;
+    pl.parryAllowBonus = allowance;
+  }
+
+  function closeParryAttempt(pl, whiffed) {
+    if (!pl) return;
+    if (pl.parryAttemptOpen) {
+      pl.parryAttemptOpen = false;
+      if (whiffed) {
+        pl.parryRecovery = Math.max(pl.parryRecovery || 0, PARRY_WHIFF_RECOVERY);
+        if (pl === player && !pl.downed && pl.hp > 0) sfx.parryWhiff?.();
+      }
+    }
+  }
+
+  function tickParryTimers(pl, dt) {
+    if (!pl) return;
+    if (pl.parryRecovery > 0) pl.parryRecovery = Math.max(0, pl.parryRecovery - dt);
+    if (pl.parryFlash > 0) pl.parryFlash = Math.max(0, pl.parryFlash - dt);
+  }
+
   function getShieldBubbleRadius(pl = player) {
     const pct = clamp(pl.shieldEndurance / (pl.maxShieldEndurance || 100), 0, 1);
     return Math.round(lerp(13, 29, pct));
@@ -6976,12 +7430,17 @@ import {
     pl.shieldHoldElapsed = 0;
     pl.shieldPowerWindow = 0;
     pl.shieldEndurance = 0;
-    pl.shieldLockoutTimer = 4.0;
+    pl.shieldLockoutTimer = GUARD_BREAK_STUN;
+    pl.parryRecovery = Math.max(pl.parryRecovery || 0, GUARD_BREAK_STUN);
     pl.shieldRegenDelay = 0;
-    sfx.shieldBreak();
+    sfx.guardBreak ? sfx.guardBreak() : sfx.shieldBreak();
     addShake(5);
-    spawnPixels(pl.x, pl.y - 6, 16, '#7df4ff', 225);
-    spawnPixels(pl.x, pl.y - 6, 10, '#ff4f6d', 185);
+    // Crisp pixel shards: 8 axis/diagonal splinters plus a short square ring.
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      spawnPixels(pl.x + Math.cos(a) * 10, pl.y - 6 + Math.sin(a) * 10, 2, i % 2 ? '#dffcff' : '#7df4ff', 230, a, 0.12);
+    }
+    spawnPixels(pl.x, pl.y - 6, 8, '#ff4f6d', 150);
     state.shockwaves.push({
       x: pl.x,
       y: pl.y - 6,
@@ -7000,9 +7459,11 @@ import {
     const hero = pl && typeof pl === 'object' && typeof pl.hp === 'number' ? pl : player;
     sfx.parry();
     state.parriesLanded++;
-    addHitstop(0.065);
+    addHitstop(0.05);
     addShake(4);
-    triggerChromaJolt(Math.atan2(sourceY - hero.y, sourceX - hero.x), 2, 0.065);
+    // Crisp pixel parry flash in the parrying player's slot color (no chroma split).
+    hero.parryFlash = 0.16;
+    hero.parryAttemptOpen = false;
 
     // Zero HP heal — Perfect Parry rewards Shield Endurance, Dash Stamina & Empowered 62-dmg Parry Wave!
     hero.shieldEndurance = Math.min(hero.maxShieldEndurance, hero.shieldEndurance + 24);
@@ -7010,7 +7471,8 @@ import {
 
     hero.empowered = true;
     hero._localEmpowerChangeAt = performance.now();
-    hero.parryDeflectGrace = 0.14;
+    // No post-parry grace: every projectile resolves on its own against the 110ms window.
+    hero.parryDeflectGrace = 0;
     hero.shieldRepressCooldown = 0;
     hero.iframes = Math.max(hero.iframes, 0.28);
 
@@ -7028,13 +7490,15 @@ import {
 
     const mx = (hero.x + sourceX) * 0.5;
     const my = (hero.y + sourceY) * 0.5;
-    spawnPixels(mx, my, 12, '#7df4ff', 215);
+    const parryCol = getPaletteForSlot(hero.slot ?? 0).color;
+    spawnPixels(mx, my, 12, parryCol, 215);
+    spawnPixels(mx, my, 6, '#fff6e0', 120);
     state.shockwaves.push({
       x: mx,
       y: my,
       r: 12,
       maxR: 96,
-      color: '#7df4ff',
+      color: parryCol,
       width: 2,
       life: 0.2,
       maxLife: 0.2,
@@ -7108,6 +7572,7 @@ import {
     let canShield = true;
     let unblockable = false;
     let attacker = null;
+    let effect = null;
 
     if (typeof optsOrCanParry === 'boolean') {
       canParry = optsOrCanParry;
@@ -7118,9 +7583,11 @@ import {
       canShield = optsOrCanParry.canShield !== false;
       unblockable = Boolean(optsOrCanParry.unblockable);
       attacker = optsOrCanParry.attacker || null;
+      effect = typeof optsOrCanParry.effect === 'string' ? optsOrCanParry.effect : null;
     }
 
-    if (unblockable) {
+    if (unblockable || effect === 'unparryable') {
+      unblockable = true;
       canParry = false;
       canShield = false;
     }
@@ -7136,9 +7603,11 @@ import {
     }
 
     // 1. Smash Power-Shield Window (first 0.13s of pressing K): 0 endurance cost Perfect Parry!
-    if (canParry && ((targetPlayer.shieldActive && targetPlayer.shieldPowerWindow > 0) || targetPlayer.parryDeflectGrace > 0)) {
+    if (canParry && targetPlayer.shieldActive && targetPlayer.shieldPowerWindow > 0) {
       if (targetPlayer.parryDeflectGrace <= 0) {
+        targetPlayer.parryAttemptOpen = false;
         triggerPerfectParry(targetPlayer, srcX, srcY, attacker);
+        targetPlayer.parryDeflectGrace = 0;
       } else if (attacker && !attacker.isBoss) {
         attacker.aiState = 'stagger';
         attacker.staggerTimer = Math.max(attacker.staggerTimer || 0, attacker.parryStaggerDuration || 1.5);
@@ -7155,7 +7624,7 @@ import {
           targetSlot: targetPlayer.slot,
           endurance: 0,
           broken: true,
-          lockout: 4.0,
+          lockout: GUARD_BREAK_STUN,
           heavy: true,
           x: round1(targetPlayer.x),
           y: round1(targetPlayer.y)
@@ -7167,9 +7636,31 @@ import {
     //    spilling any excess leftover damage straight into HP with a 4.0s lockout!
     let hpDamage = amount;
     if (canShield && targetPlayer.shieldActive && targetPlayer.shieldEndurance > 0) {
-      const absorbed = Math.min(targetPlayer.shieldEndurance, amount);
-      const spillover = Math.max(0, amount - absorbed);
-      targetPlayer.shieldEndurance = Math.max(0, targetPlayer.shieldEndurance - amount);
+      const guardCost = Math.max(0, amount);
+      // Holding the guard drains stamina earlier in the same frame; judge the cost against
+      // the stamina the player had before this frame's drain so an exact-cost guard holds.
+      const stamForCost =
+        targetPlayer._stamPreDrainAt === state.time && targetPlayer._stamPreDrain > targetPlayer.shieldEndurance
+          ? targetPlayer._stamPreDrain
+          : targetPlayer.shieldEndurance;
+      if (stamForCost < guardCost) {
+        // Guard break: stamina can't pay the full cost, so the guard shatters and the FULL hit lands.
+        targetPlayer.shieldEndurance = 0;
+        breakPlayerShield(targetPlayer);
+        if (net.active && net.isHost) {
+          net.sendCombatEvent('player_shield_hit', {
+            targetSlot: targetPlayer.slot,
+            endurance: 0,
+            broken: true,
+            lockout: GUARD_BREAK_STUN,
+            heavy: true,
+            x: round1(targetPlayer.x),
+            y: round1(targetPlayer.y)
+          });
+        }
+        // fall through to HP damage with the full amount (no partial absorption)
+      } else {
+      targetPlayer.shieldEndurance = Math.max(0, targetPlayer.shieldEndurance - guardCost);
       targetPlayer.shieldHitFlash = 0.14;
       targetPlayer.shieldRegenDelay = 0.65;
 
@@ -7185,23 +7676,21 @@ import {
       }
 
       if (targetPlayer.shieldEndurance <= 0) {
+        // Paid exactly: fully absorbed, but the guard is spent and shatters.
         breakPlayerShield(targetPlayer);
         if (net.active && net.isHost) {
           net.sendCombatEvent('player_shield_hit', {
             targetSlot: targetPlayer.slot,
             endurance: 0,
             broken: true,
-            lockout: 4.0,
+            lockout: GUARD_BREAK_STUN,
             heavy: true,
             x: round1(targetPlayer.x),
             y: round1(targetPlayer.y)
           });
         }
-        if (spillover <= 0) {
-          targetPlayer.iframes = Math.max(targetPlayer.iframes, 0.25);
-          return false;
-        }
-        hpDamage = spillover;
+        targetPlayer.iframes = Math.max(targetPlayer.iframes, 0.25);
+        return false;
       } else {
         const col = getShieldBubbleColor(targetPlayer);
         sfx.shieldBlock(amount >= 40);
@@ -7227,6 +7716,7 @@ import {
         }
         return false;
       }
+      }
     }
 
     if (targetPlayer.iframes > 0) return false;
@@ -7236,11 +7726,29 @@ import {
     targetPlayer.iframes = 0.22; // Snappy mercy i-frames prevent same-frame multi-hit insta-gibs
     targetPlayer.hurtFlash = 0.24;
 
+    if (targetPlayer.hp > 0 && (effect === 'slow' || effect === 'poison')) {
+      applyPlayerStatusEffect(targetPlayer, effect);
+    }
+
+    const hitColor = unblockable
+      ? '#f7d884'
+      : effect === 'poison'
+      ? '#7ae858'
+      : effect === 'slow'
+      ? '#c79bff'
+      : '#ff4f6d';
+
     sfx.hurt();
     if (targetPlayer === player) {
       triggerHudHitJolt();
       subtleFlash(
-        unblockable ? 'rgba(205, 48, 255, 0.36)' : 'rgba(210, 16, 40, 0.34)',
+        unblockable
+          ? 'rgba(246, 212, 126, 0.36)'
+          : effect === 'poison'
+          ? 'rgba(62, 168, 58, 0.28)'
+          : effect === 'slow'
+          ? 'rgba(138, 76, 216, 0.30)'
+          : 'rgba(210, 16, 40, 0.34)',
         0.8,
         clamp(finalHpDmg / Math.max(1, targetPlayer.maxHp || 100), 0.1, 1)
       );
@@ -7251,14 +7759,14 @@ import {
       targetPlayer.x,
       targetPlayer.y,
       finalHpDmg >= 45 ? 14 : 9,
-      unblockable ? '#f0b8ff' : '#ff4f6d',
+      hitColor,
       195
     );
     spawnText(
       targetPlayer.x,
       targetPlayer.y - 14,
       `-${finalHpDmg}`,
-      unblockable ? '#f0b8ff' : '#ff4f6d',
+      hitColor,
       finalHpDmg >= 45 ? 14 : 12
     );
 
@@ -7277,12 +7785,14 @@ import {
       targetPlayer.dashTimer = 0;
       targetPlayer.moveVelX = 0;
       targetPlayer.moveVelY = 0;
+      clearPlayerStatusEffects(targetPlayer);
       dropAggroOnPlayer(ectx, targetPlayer);
     }
 
     if (net.active && net.isHost) {
-      net.sendCombatEvent('player_damaged', {
+      const dmgPayload = {
         targetSlot: targetPlayer.slot,
+        projNetId: targetPlayer._damageProjNetId || null,
         dmg: finalHpDmg,
         hp: targetPlayer.hp,
         maxHp: targetPlayer.maxHp,
@@ -7292,7 +7802,18 @@ import {
         y: round1(targetPlayer.y),
         srcX: round1(srcX),
         srcY: round1(srcY)
-      });
+      };
+      if (effect) dmgPayload.effect = effect;
+      if (targetPlayer.slowTimer > 0) {
+        dmgPayload.slowTimer = round2(targetPlayer.slowTimer);
+        dmgPayload.slowMaxTimer = round2(targetPlayer.slowMaxTimer || targetPlayer.slowTimer);
+        dmgPayload.slowMult = round2(targetPlayer.slowMult || STATUS_EFFECT_CONFIG.slow.speedMult);
+      }
+      if (targetPlayer.poisonTimer > 0) {
+        dmgPayload.poisonTimer = round2(targetPlayer.poisonTimer);
+        dmgPayload.poisonMaxTimer = round2(targetPlayer.poisonMaxTimer || targetPlayer.poisonTimer);
+      }
+      net.sendCombatEvent('player_damaged', dmgPayload);
       if (targetPlayer.downed) {
         net.sendCombatEvent('player_downed', {
           targetSlot: targetPlayer.slot,
@@ -7332,7 +7853,30 @@ import {
 
     if (mod.deflected) {
       sfx.shieldDeflect();
-      addHitstop(0.012);
+      if (!mod.immune) addHitstop(0.012);
+      if (mod.immune && net.active) {
+        if (!net.isHost && !options.isProjectile) {
+          net.sendCombatEvent('melee_hit', {
+            toHostOnly: true,
+            enemyId: enemy.id,
+            rawDamage,
+            knockback,
+            hitAngle: round3(hitAngle)
+          });
+        } else if (net.isHost) {
+          net.sendCombatEvent('enemy_hit', {
+            enemyId: enemy.id,
+            dmg: 0,
+            hp: Math.max(0, Math.round(enemy.hp)),
+            immune: true,
+            hitAngle: round3(hitAngle),
+            isBoss: Boolean(enemy.isBoss),
+            attackerSlot: options.attacker?.slot ?? net.slot,
+            x: Math.round(enemy.x),
+            y: Math.round(enemy.y)
+          });
+        }
+      }
       return false;
     }
 
@@ -7389,8 +7933,14 @@ import {
 
     enemy.hp -= dmg;
     enemy.hurtFlash = 0.12;
+    if (enemy.isBoss) {
+      checkAndTriggerBossPhaseTransition(ectx, enemy);
+    }
 
-    if (options.forceStagger && (!enemy.isBoss || enemy.aiState !== 'leap_air')) {
+    if (
+      options.forceStagger &&
+      (!enemy.isBoss || (!isBossInvulnerable(enemy) && enemy.aiState !== 'leap_air'))
+    ) {
       enemy.aiState = 'stagger';
       enemy.staggerTimer = Math.max(enemy.staggerTimer || 0, enemy.isBoss ? 0.8 : 1.25);
       enemy.parryable = false;
@@ -7481,6 +8031,7 @@ import {
     hero.shieldHoldElapsed = 0;
     if (hero === player) sfx.shieldDown();
     hero.shieldPowerWindow = 0;
+    closeParryAttempt(hero, true);
     hero.shieldRegenDelay = Math.max(hero.shieldRegenDelay, 0.55);
     if (repress) {
       hero.shieldRepressCooldown = Math.max(hero.shieldRepressCooldown, 0.22);
@@ -7590,6 +8141,8 @@ import {
     // Allow 0-frame K Power-Shield parry out of ANY attack/charge/lunge, and after first 50ms of dash!
     if (player.dashTimer > (grantPowerShield ? 0.13 : 0)) return false;
     if (grantPowerShield && player.shieldRepressCooldown > 0) return false;
+    // Anti-mash: a whiffed parry locks out new parry windows briefly (holding guard is still fine).
+    if (grantPowerShield && (player.parryRecovery || 0) > 0) return tryActivateShield(false);
 
     const wasChargingIai = player.attackState === 'iaijutsu_charge';
     input.iaijutsuArmed = false;
@@ -7613,7 +8166,12 @@ import {
     }
     player.shieldActive = true;
     player.shieldHoldElapsed = 0;
-    player.shieldPowerWindow = grantPowerShield ? 0.13 : 0;
+    player.shieldPowerWindow = 0;
+    player.parryAttemptOpen = false;
+    if (grantPowerShield) {
+      openParryWindow(player, 0);
+      markProjectilesAlreadyInsideGuard(player);
+    }
     player.shieldRegenDelay = 0.6;
 
     sfx.parryStance();
@@ -7622,14 +8180,15 @@ import {
         x: round1(player.x),
         y: round1(player.y),
         power: Boolean(grantPowerShield),
-        endurance: round1(player.shieldEndurance)
+        endurance: round1(player.shieldEndurance),
+        // Guest-local time-to-contact (s) per projectile at the moment of the press, so the
+        // host can judge the press against what the guest saw, independent of arrival delay.
+        leads: net.isHost ? undefined : guestParryLeads()
       });
+      if (!net.isHost) guestRecordParryPress();
     }
-    if (player.shieldPowerWindow > 0) {
-      checkProjectileParry(player);
-      if (net.active && !net.isHost) {
-        checkPeerMeleeParry(player);
-      }
+    if (player.shieldPowerWindow > 0 && net.active && !net.isHost) {
+      checkPeerMeleeParry(player);
     }
     return true;
   }
@@ -7657,47 +8216,388 @@ import {
     }
   }
 
-  function checkProjectileParry(pl = player) {
-    if (!pl || pl.downed || pl.hp <= 0) return;
-    if (!((pl.shieldActive && pl.shieldPowerWindow > 0) || pl.parryDeflectGrace > 0)) return;
+  // Projectile parry/hit resolution happens exactly once, in the authoritative projectile
+  // loop (resolveEnemyProjectileVsPlayer). Kept as a no-op so older call sites stay harmless.
+  function checkProjectileParry(_pl = player) {}
+
+
+  // --------------------------------------------------------------------------
+  // Projectile vs player: exactly one outcome per projectile.
+  //   parry  -> reflected in the player's slot color, zero damage
+  //   guard  -> held shield bubble absorbs it for endurance (no reflect)
+  //   hit    -> damage
+  // --------------------------------------------------------------------------
+  // A shot already inside the guard radius when the shield comes up was not met by a timed
+  // press: it is guarded/hit normally instead of being parried late.
+  function markProjectilesAlreadyInsideGuard(pl) {
+    if (!pl) return;
     for (const p of state.projectiles) {
-      if (p.friendly || p.dead || p.unblockable || p.tier === 'heavy') continue;
-      if (Math.hypot(p.x - pl.x, p.y - pl.y) <= pl.radius + p.radius + 36) {
-        p.friendly = true;
-        p.deflected = true;
-        p.attacker = pl;
-        let targetAng = pl.aimAngle || 0;
-        if (p.owner && !p.owner.dead) {
-          targetAng = Math.atan2(p.owner.y - p.y, p.owner.x - p.x);
-        }
-        const spd = Math.max(540, Math.hypot(p.vx, p.vy) * 1.85);
-        p.vx = Math.cos(targetAng) * spd;
-        p.vy = Math.sin(targetAng) * spd;
-        p.damage = Math.round(p.damage * 3.0);
-        p.knockback = 185;
-        p.life = 2.0;
-
-        if (net.active && !net.isHost && pl === player) {
-          p._parryClaimedAt = performance.now();
-          net.sendCombatEvent('parry_claim', {
-            toHostOnly: true,
-            enemyId: null,
-            projNetId: p.netId || null,
-            x: round1(pl.x),
-            y: round1(pl.y)
-          });
-        }
-
-        if (pl.parryDeflectGrace <= 0) {
-          const nearOwner =
-            p.owner && !p.owner.dead && Math.hypot(p.owner.x - pl.x, p.owner.y - pl.y) <= 145
-              ? p.owner
-              : null;
-          triggerPerfectParry(pl, p.x, p.y, nearOwner);
-        } else {
-          spawnPixels(p.x, p.y, 5, '#7df4ff', 150);
-        }
+      if (!p || p.dead || p.friendly) continue;
+      const pRad = p.radius || 9;
+      if (p._pendingHit && p._pendingHit.pl === pl) continue; // held for this press: still eligible
+      const d = Math.hypot(pl.x - p.x, pl.y - p.y);
+      if (d <= getShieldBubbleRadius(pl) + pRad * 0.72 || d <= pl.bulletRadius + pRad * 0.82) {
+        if (!(p._noParryFor instanceof Set)) p._noParryFor = new Set();
+        p._noParryFor.add(pl);
       }
+    }
+  }
+
+  function parryWindowOpen(pl) {
+    return Boolean(pl && pl.shieldActive && pl.shieldPowerWindow > 0);
+  }
+
+  function applyAuthoritativePoisonDotTick(targetPl, tickDmg) {
+    if (!targetPl || targetPl.downed || targetPl.hp <= 0) return;
+    const dmg = Math.max(1, Math.round(tickDmg));
+    targetPl.hp = Math.max(0, targetPl.hp - dmg);
+    spawnPixels(targetPl.x, targetPl.y - 6, 4, '#7ae858', 95);
+    spawnText(targetPl.x, targetPl.y - 14, `-${dmg}`, '#7ae858', 11);
+
+    const ectx = getEngineEnemyCtx();
+    if (targetPl.hp <= 0) {
+      targetPl.hp = 0;
+      targetPl.downed = true;
+      targetPl.reviveProgress = 0;
+      targetPl.reviveRescuers = 0;
+      targetPl.shieldActive = false;
+      targetPl.attackState = 'none';
+      targetPl.dashTimer = 0;
+      targetPl.moveVelX = 0;
+      targetPl.moveVelY = 0;
+      clearPlayerStatusEffects(targetPl);
+      dropAggroOnPlayer(ectx, targetPl);
+    }
+
+    if (net.active && net.isHost) {
+      net.sendCombatEvent('player_damaged', {
+        targetSlot: targetPl.slot,
+        dmg,
+        hp: targetPl.hp,
+        maxHp: targetPl.maxHp,
+        downed: targetPl.downed,
+        isDot: true,
+        effect: 'poison',
+        x: round1(targetPl.x),
+        y: round1(targetPl.y)
+      });
+      if (targetPl.downed) {
+        net.sendCombatEvent('player_downed', {
+          targetSlot: targetPl.slot,
+          x: round1(targetPl.x),
+          y: round1(targetPl.y)
+        });
+      }
+    }
+
+    if (targetPl.downed && isFullPartyWipe(ectx)) {
+      if (net.active) {
+        if (net.isHost) {
+          triggerHostPartyWipe();
+          endRun();
+        }
+      } else if (state.deathPendingTimer <= 0) {
+        state.deathPendingTimer = 0.65;
+        sfx.playerDeath();
+        addHitstop(0.08);
+        addShake(7);
+        spawnPixels(targetPl.x, targetPl.y - 10, 22, '#e02443', 190);
+        spawnPixels(targetPl.x, targetPl.y - 10, 10, '#f2eadf', 130);
+      }
+    }
+  }
+
+  function reflectProjectileFromParry(p, pl) {
+    p.friendly = true;
+    p.deflected = true;
+    p.attacker = pl;
+    p.ownerSlot = pl.slot ?? 0;
+    p.moveType = 'straight';
+    p.homingRate = 0;
+    p.curveRate = 0;
+    p.sineAmp = 0;
+    p.boomerangTime = 0;
+    p.splitCount = 0;
+    resetProjectileTrail(p);
+    p._pendingHit = null;
+    p._resolvedBy = pl;
+    let targetAng = pl.aimAngle || Math.atan2(-(p.vy || 0), -(p.vx || 0));
+    if (p.owner && !p.owner.dead) {
+      targetAng = Math.atan2(p.owner.y - p.y, p.owner.x - p.x);
+    }
+    const spd = Math.max(540, Math.hypot(p.vx, p.vy) * 1.85);
+    p.vx = Math.cos(targetAng) * spd;
+    p.vy = Math.sin(targetAng) * spd;
+    p.angle = targetAng;
+    if (!p._parryBoosted) {
+      p._parryBoosted = true;
+      p.damage = Math.round(p.damage * 3.0);
+    }
+    p.knockback = 185;
+    p.life = 2.0;
+    pl.parryAttemptOpen = false;
+    const nearOwner =
+      p.owner && !p.owner.dead && Math.hypot(p.owner.x - pl.x, p.owner.y - pl.y) <= 145 ? p.owner : null;
+    triggerPerfectParry(pl, p.x, p.y, nearOwner);
+    sendProjectileOutcome(p, pl, 'parry');
+  }
+
+  let localProjOutcomeCounter = 0;
+  function projectileNetId(p) {
+    if (!p.netId) p.netId = 'pr_local_' + (++localProjOutcomeCounter);
+    return p.netId;
+  }
+
+  // Host -> guests: authoritative per-projectile outcome so guests only ever display
+  // what the host decided (parry / guard / break / hit), keyed by projectile id.
+  function sendProjectileOutcome(p, pl, outcome) {
+    if (!net.active || !net.isHost || !p) return;
+    net.sendCombatEvent('proj_outcome', {
+      projNetId: projectileNetId(p),
+      targetSlot: pl ? pl.slot : null,
+      outcome,
+      hp: pl ? Math.round(pl.hp) : null,
+      endurance: pl ? Math.round(pl.shieldEndurance) : null
+    });
+  }
+
+  function commitProjectileHit(p, pl, viaBubble) {
+    p._pendingHit = null;
+    p.dead = true;
+    projectileNetId(p);
+    const hpBefore = pl.hp;
+    const endBefore = pl.shieldEndurance;
+    const downedBefore = Boolean(pl.downed);
+    pl._damageProjNetId = p.netId;
+    const projEffect = resolveProjectileEffect(p);
+    const projUnblockable = isProjectileUnblockable(p);
+    if (viaBubble) {
+      damagePlayer(pl, p.damage, p.x, p.y, {
+        canParry: false,
+        canShield: true,
+        unblockable: false,
+        effect: projEffect
+      });
+    } else {
+      damagePlayer(pl, p.damage, p.x, p.y, {
+        canParry: false,
+        canShield: !projUnblockable,
+        unblockable: projUnblockable,
+        effect: projEffect
+      });
+    }
+    pl._damageProjNetId = null;
+    if (net.active && net.isHost && pl !== player) {
+      if (!Array.isArray(state.parryHitLog)) state.parryHitLog = [];
+      state.parryHitLog.push({
+        p,
+        pl,
+        t: state.time,
+        hpBefore,
+        endBefore,
+        downedBefore,
+        hpAfter: pl.hp,
+        iframesBefore: 0
+      });
+      if (state.parryHitLog.length > 32) state.parryHitLog.shift();
+    }
+    const broke = endBefore > 0 && pl.shieldEndurance <= 0 && !pl.shieldActive && viaBubble;
+    let outcome = 'hit';
+    if (pl.hp < hpBefore) outcome = broke ? 'break' : 'hit';
+    else if (pl.shieldEndurance < endBefore - 1) outcome = broke ? 'break' : 'guard';
+    sendProjectileOutcome(p, pl, outcome);
+  }
+
+  function resolveEnemyProjectileVsPlayer(p, pl) {
+    if (!p || p.dead || p.friendly || !pl) return false;
+    const pRad = p.radius || 9;
+    const dToPl = Math.hypot(pl.x - p.x, pl.y - p.y);
+    const projUnblockable = isProjectileUnblockable(p);
+    const canDeflectShot = isProjectileParryable(p);
+    const bubbleContact =
+      pl.shieldActive && !projUnblockable && dToPl <= getShieldBubbleRadius(pl) + pRad * 0.72;
+    const bodyContact = dToPl <= pl.bulletRadius + pRad * 0.82;
+    if (!bubbleContact && !bodyContact) return false;
+
+    // 1. Perfect parry: only while the timed window from the press is open.
+    const lateForThisPress = p._noParryFor instanceof Set && p._noParryFor.has(pl);
+    if (canDeflectShot && parryWindowOpen(pl) && !lateForThisPress) {
+      reflectProjectileFromParry(p, pl);
+      return true;
+    }
+
+    // Co-op guest latency: hold the outcome briefly so a parry pressed in time on the
+    // guest (arriving up to RTT/2 later, capped) can still win. Never both outcomes.
+    const hold = net.active && net.isHost && pl !== player ? parryPendingHold(pl) : 0;
+    if (hold > 0 && canDeflectShot && (pl.parryRecovery || 0) <= 0) {
+      p._pendingHit = { pl, t: state.time, until: state.time + hold, viaBubble: bubbleContact };
+      return true;
+    }
+
+    // 2./3. Held guard absorbs (endurance) or the hit lands.
+    commitProjectileHit(p, pl, bubbleContact);
+    return true;
+  }
+
+  // Guest: seconds until each visible hostile projectile reaches this player, at press time.
+  // ---- Guest-observed parry timing (frames on the guest's own screen) ----
+  // The guest records the frame of its shield press, then watches each hostile projectile on
+  // its own rendered screen. When the displayed projectile reaches body contact distance
+  // (bulletRadius + radius*0.82 = 16.38), it reports how many frames before that displayed
+  // contact frame the press happened (0 = pressed on the contact frame, negative = after).
+  // No prediction: only frames that were actually displayed are used.
+  let guestViewFrame = 0; // frame currently displayed on the guest (last completed guest tick)
+  let guestParryPress = null; // { frame, sent:Set, hist:Map }
+  const GUEST_OBS_KEEP_FRAMES = 40;
+  function guestRecordParryPress() {
+    if (!net.active || net.isHost) return;
+    // The press is applied on the upcoming guest tick, which displays frame guestViewFrame + 1.
+    guestParryPress = { frame: guestViewFrame + 1, sent: new Set(), hist: new Map() };
+    // Seed history with the currently displayed positions.
+    guestObserveFrame(guestViewFrame, true);
+  }
+  function guestSendParryObs(id, value) {
+    const pr = guestParryPress;
+    if (!pr || pr.sent.has(id)) return;
+    pr.sent.add(id);
+    net.sendCombatEvent('parry_obs', { id, framesBeforeContact: value, toHostOnly: true });
+  }
+  function guestObserveFrame(frame, seeding = false) {
+    const pr = guestParryPress;
+    if (!pr || !Array.isArray(state.projectiles)) return;
+    if (frame - pr.frame > GUEST_OBS_KEEP_FRAMES) { guestParryPress = null; return; }
+    const seen = new Set();
+    for (const p of state.projectiles) {
+      if (!p || !p.netId) continue;
+      const id = p.netId;
+      seen.add(id);
+      let h = pr.hist.get(id);
+      if (!h) { h = { samples: [], done: false }; pr.hist.set(id, h); }
+      if (h.done) continue;
+      const d = Math.hypot(player.x - p.x, player.y - p.y);
+      const gone = Boolean(p.dead || p.friendly || p.deflected);
+      if (gone) { guestFinishObs(id, h, frame, true); continue; }
+      h.samples.push([frame, d]);
+      if (h.samples.length > 12) h.samples.shift();
+      if (d <= player.bulletRadius + (p.radius || 9) * 0.82) {
+        h.done = true;
+        guestSendParryObs(id, frame - pr.frame);
+      }
+    }
+    for (const [id, h] of pr.hist) {
+      if (!h.done && !seen.has(id)) guestFinishObs(id, h, frame, true);
+    }
+  }
+  function guestFinishObs(id, h, frame, removed) {
+    h.done = true;
+    const s = h.samples;
+    if (!s.length) return;
+    const contact = player.bulletRadius + 9 * 0.82;
+    const last = s[s.length - 1];
+    const first = s[Math.max(0, s.length - 4)];
+    if (last[1] <= contact) { guestSendParryObs(id, last[0] - guestParryPress.frame); return; }
+    let slope = 0;
+    if (last[0] > first[0]) slope = (first[1] - last[1]) / (last[0] - first[0]);
+    if (!(slope > 0.2)) return; // not approaching: nothing to report
+    const extra = Math.ceil((last[1] - contact) / slope - 1e-9);
+    guestSendParryObs(id, last[0] + extra - guestParryPress.frame);
+  }
+  function hostReceiveParryObs(peer, id, value) {
+    if (!peer || typeof id !== 'string' || !Number.isInteger(value)) return;
+    if (!peer.parryObs) peer.parryObs = new Map();
+    peer.parryObs.set(id, value);
+    if (peer.parryObs.size > 64) peer.parryObs.delete(peer.parryObs.keys().next().value);
+    for (const p of state.projectiles) {
+      const ph = p && p._pendingHit;
+      if (!ph || ph.pl !== peer || p.dead || p.friendly || p.netId !== id) continue;
+      if (state.time >= ph.until) continue; // arrived after the hold: ignore
+      if (value >= 0 && value <= 6 && peer.shieldActive && isProjectileParryable(p)) {
+        reflectProjectileFromParry(p, peer);
+      }
+    }
+  }
+
+  function guestParryLeads() {
+    const out = [];
+    if (!Array.isArray(state.projectiles)) return out;
+    for (const p of state.projectiles) {
+      if (!p || p.dead || p.friendly || !p.netId) continue;
+      const dx = player.x - p.x, dy = player.y - p.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 260 || d < 0.001) continue;
+      const closing = ((p.vx || 0) * dx + (p.vy || 0) * dy) / d;
+      if (closing <= 1) continue;
+      const contact = player.bulletRadius + (p.radius || 9) * 0.82;
+      out.push([p.netId, Math.round(((d - contact) / closing) * 1000) / 1000]);
+      if (out.length >= 16) break;
+    }
+    return out;
+  }
+
+  // Host: a held guest hit is a parry only if the guest's own press was inside the true
+  // window on the guest's screen (lead within [0, PARRY_WINDOW]).
+  // Solo effective window is 6 frames (presses -6..0 parry); 0.120s keeps guest leads in that band.
+  const GUEST_PARRY_LEAD_MAX = 0.12;
+  function guestLeadKnown(p, pl) {
+    return Boolean(pl && pl.parryLeads && p && p.netId && typeof pl.parryLeads.get(p.netId) === 'number');
+  }
+  function guestLeadInWindow(p, pl) {
+    if (!guestLeadKnown(p, pl)) return false;
+    const lead = pl.parryLeads.get(p.netId);
+    return lead >= 0 && lead <= GUEST_PARRY_LEAD_MAX;
+  }
+  // Held guest hit: when the guest reported its own timing, that alone decides (no extra leeway
+  // from the host-side window, which is anchored to the late arrival).
+  function heldGuestParryOk(p, pl) {
+    // Guest-targeted held hit: parry only if the guest reported seeing its press 0..6 frames
+    // before contact on its own screen. Otherwise guard / guard break / hit as usual.
+    if (net.active && net.isHost && pl && pl !== player) {
+      const v = pl.parryObs && p && p.netId ? pl.parryObs.get(p.netId) : undefined;
+      return typeof v === 'number' && v >= 0 && v <= 6 && Boolean(pl.shieldActive);
+    }
+    if (guestLeadKnown(p, pl)) return pl.shieldActive && guestLeadInWindow(p, pl);
+    return parryWindowOpen(pl);
+  }
+
+  function resolvePendingParryHits(pl) {
+    if (!pl) return;
+    for (const p of state.projectiles) {
+      const ph = p && p._pendingHit;
+      if (!ph || ph.pl !== pl || p.dead || p.friendly) continue;
+      const late = p._noParryFor instanceof Set && p._noParryFor.has(pl);
+      const timed = heldGuestParryOk(p, pl);
+      if (timed && !late && isProjectileParryable(p)) {
+        reflectProjectileFromParry(p, pl);
+      }
+    }
+    // No undo path: outcomes are held until any credited late press has arrived, then decided once.
+  }
+
+  function tickPendingParryHits() {
+    if (!Array.isArray(state.parryHitLog)) state.parryHitLog = [];
+    for (const p of state.projectiles) {
+      const ph = p && p._pendingHit;
+      if (!ph) continue;
+      const pl = ph.pl;
+      if (p.dead || p.friendly) {
+        p._pendingHit = null;
+        continue;
+      }
+      if (!pl || pl.downed || pl.hp <= 0) {
+        p._pendingHit = null;
+        p.dead = true;
+        continue;
+      }
+      if (heldGuestParryOk(p, pl) && isProjectileParryable(p)) {
+        reflectProjectileFromParry(p, pl);
+        continue;
+      }
+      if (state.time >= ph.until) {
+        commitProjectileHit(p, pl, ph.viaBubble);
+      }
+    }
+    if (state.parryHitLog.length) {
+      state.parryHitLog = state.parryHitLog.filter((h) => h && !h.undone && state.time - h.t < 0.4);
     }
   }
 
@@ -7709,6 +8609,7 @@ import {
       kind: 'crimson_wave',
       friendly: true,
       attacker: pl,
+      ownerSlot: pl.slot ?? 0,
       pierce: true,
       hitIds: new Set(),
       x: pl.x + Math.cos(angle) * 24,
@@ -8297,8 +9198,8 @@ import {
     }
     if (pl.parryDeflectGrace > 0) {
       pl.parryDeflectGrace = Math.max(0, pl.parryDeflectGrace - dt);
-      checkProjectileParry(pl);
     }
+    tickParryTimers(pl, dt);
 
     if (pl.shieldLockoutTimer > 0) {
       pl.shieldLockoutTimer = Math.max(0, pl.shieldLockoutTimer - dt);
@@ -8312,8 +9213,10 @@ import {
       pl.shieldHoldElapsed = (pl.shieldHoldElapsed || 0) + dt;
       if (pl.shieldPowerWindow > 0) {
         pl.shieldPowerWindow = Math.max(0, pl.shieldPowerWindow - dt);
-        checkProjectileParry(pl);
+        if (pl.shieldPowerWindow <= 0) closeParryAttempt(pl, true);
       } else {
+        pl._stamPreDrain = pl.shieldEndurance;
+        pl._stamPreDrainAt = state.time;
         pl.shieldEndurance = Math.max(0, pl.shieldEndurance - 14 * dt);
         if (pl.shieldEndurance <= 0) {
           breakPlayerShield(pl);
@@ -8576,6 +9479,7 @@ import {
       if (player.parryDeflectGrace > 0) {
         player.parryDeflectGrace = Math.max(0, player.parryDeflectGrace - dt);
       }
+      tickParryTimers(player, dt);
 
       // Smash Bros. Shield Endurance Lockout, Hold Drain & Passive Regeneration
       if (player.shieldLockoutTimer > 0) {
@@ -8653,11 +9557,13 @@ import {
         player.shieldHoldElapsed += dt;
         if (player.shieldPowerWindow > 0) {
           player.shieldPowerWindow = Math.max(0, player.shieldPowerWindow - dt);
-          checkProjectileParry(player);
+          if (player.shieldPowerWindow <= 0) closeParryAttempt(player, true);
           if (net.active && !net.isHost) {
             checkPeerMeleeParry(player);
           }
         } else {
+          player._stamPreDrain = player.shieldEndurance;
+          player._stamPreDrainAt = state.time;
           player.shieldEndurance = Math.max(0, player.shieldEndurance - 14 * dt);
           if (player.shieldEndurance <= 0) {
             breakPlayerShield(player);
@@ -8666,7 +9572,7 @@ import {
                 targetSlot: player.slot,
                 endurance: 0,
                 broken: true,
-                lockout: 4.0,
+                lockout: GUARD_BREAK_STUN,
                 heavy: false,
                 x: round1(player.x),
                 y: round1(player.y)
@@ -8679,7 +9585,6 @@ import {
         }
       } else {
         if (player.parryDeflectGrace > 0) {
-          checkProjectileParry(player);
           if (net.active && !net.isHost) {
             checkPeerMeleeParry(player);
           }
@@ -8860,7 +9765,7 @@ import {
           player.attackState === 'iaijutsu_charge'
             ? PLAYER_BLADE.sheatheMoveMult
             : PLAYER_BLADE.attackMoveMult;
-        const topSpeed = PLAYER_BLADE.sprintSpeed * moveMult;
+        const topSpeed = PLAYER_BLADE.sprintSpeed * moveMult * getPlayerSlowMult(player);
 
         if (mag < 0.02) {
           player.moveVelX = 0;
@@ -9003,7 +9908,12 @@ import {
           if (peer.parryDeflectGrace > 0) {
             peer.parryDeflectGrace = Math.max(0, peer.parryDeflectGrace - dt);
           }
+          tickParryTimers(peer, dt);
           if (!peer.shieldActive) peer.shieldPowerWindow = 0;
+          if (peer.shieldActive && peer.shieldPowerWindow > 0) {
+            peer.shieldPowerWindow = Math.max(0, peer.shieldPowerWindow - dt);
+            if (peer.shieldPowerWindow <= 0) closeParryAttempt(peer, true);
+          }
           if (!peer.downed && peer.hp > 0 && ((peer.shieldActive && peer.shieldPowerWindow > 0) || peer.parryDeflectGrace > 0)) {
             checkProjectileParry(peer);
           }
@@ -9032,6 +9942,11 @@ import {
       });
 
       const livingPlayers = getLivingPlayers(ectx);
+
+      // Authoritative Slow & Poison/DOT status tick across all living players
+      for (let i = 0; i < livingPlayers.length; i++) {
+        tickPlayerStatusEffects(livingPlayers[i], dt, applyAuthoritativePoisonDotTick, true);
+      }
 
       // Update floor health potions (physical hop/bounce settle, zero despawn, zero magnet, injured walk-over only)
       let pkWrite = 0;
@@ -9093,7 +10008,9 @@ import {
                 hpMult: sp.hpMult,
                 partySize: sp.partySize,
                 ignoreWaveScale: sp.ignoreWaveScale !== false,
-                partyHpApplied: sp.partyHpApplied !== false
+                partyHpApplied: sp.partyHpApplied !== false,
+                isBossMinion: Boolean(sp.isBossMinion),
+                summonerBossId: sp.summonerBossId || null
               }
             );
             spawnPixels(
@@ -9257,31 +10174,62 @@ import {
         state.hazardZones.length = hzWrite;
       }
 
-      // Update linear projectiles across all living players (with pillar occlusion, 9px bullet hurtbox & Shield Bubble)
-      for (const p of state.projectiles) {
-        if (p.dead) continue;
-        if (p.accel) {
-          p.vx += Math.cos(p.angle) * p.accel * dt;
-          p.vy += Math.sin(p.angle) * p.accel * dt;
-        }
-        if (p.curveRate) {
-          const spd = Math.hypot(p.vx, p.vy);
-          p.angle += p.curveRate * dt;
-          p.vx = Math.cos(p.angle) * spd;
-          p.vy = Math.sin(p.angle) * spd;
-        }
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-        p.life -= dt;
-        if (
-          p.life <= 0 ||
-          p.x < ARENA.wallPad ||
-          p.x > ARENA.w - ARENA.wallPad ||
-          p.y < ARENA.wallPad ||
-          p.y > ARENA.h - ARENA.wallPad
-        ) {
-          p.dead = true;
+      // Decay projectile floor scorch decals
+      updateAndDrawProjectileDecals(null, state, dt);
+
+      if (!net.active || net.isHost) tickPendingParryHits();
+      // Update projectiles across all living players (all 5 movement families, zero-alloc trails, pillar occlusion & parry/status rules)
+      if (!state.projGalleryMode) {
+      const livingForHoming = getLivingPlayers(ectx);
+      const projInitLen = state.projectiles.length;
+      const pushSplitChild = (child) => { state.projectiles.push(child); };
+      for (let i = 0; i < projInitLen; i++) {
+        const p = state.projectiles[i];
+        if (!p || p.dead) continue;
+        if (p._pendingHit) {
+          // Held briefly for co-op lag compensation; resolved by tickPendingParryHits.
           continue;
+        }
+        if (!p._spawned) {
+          p._spawned = true;
+          triggerProjectileSpawnPuff(p, spawnPixels);
+        }
+        const didSplit = stepProjectileMotion(p, dt, livingForHoming, pushSplitChild, false);
+        if (didSplit) {
+          sfx.projectileImpact();
+          spawnPixels(p.x, p.y, 7, getProjectileSparkColor(p), 145);
+          continue;
+        }
+        updateProjectileTrail(p, dt);
+
+        if (p.life <= 0) {
+          p.dead = true;
+          if (resolveProjectileShape(p) === 'homing') {
+            spawnPixels(p.x, p.y, 4, getProjectileSparkColor(p), 85);
+          }
+          continue;
+        }
+
+        const hitLeft = p.x < ARENA.wallPad;
+        const hitRight = p.x > ARENA.w - ARENA.wallPad;
+        const hitTop = p.y < ARENA.wallPad;
+        const hitBottom = p.y > ARENA.h - ARENA.wallPad;
+        if (hitLeft || hitRight || hitTop || hitBottom) {
+          if (p.bounces > 0) {
+            if (hitLeft) { p.x = ARENA.wallPad + 1; p.vx = Math.abs(p.vx); }
+            else if (hitRight) { p.x = ARENA.w - ARENA.wallPad - 1; p.vx = -Math.abs(p.vx); }
+            if (hitTop) { p.y = ARENA.wallPad + 1; p.vy = Math.abs(p.vy); }
+            else if (hitBottom) { p.y = ARENA.h - ARENA.wallPad - 1; p.vy = -Math.abs(p.vy); }
+            p.angle = Math.atan2(p.vy, p.vx);
+            p.baseAngle = p.angle;
+            p.bounces--;
+            sfx.projectileImpact();
+            triggerProjectileImpact(p, state, spawnPixels, true);
+          } else {
+            p.dead = true;
+            triggerProjectileImpact(p, state, spawnPixels, false);
+            continue;
+          }
         }
 
         if (!p.pierce) {
@@ -9289,13 +10237,7 @@ import {
             if (Math.hypot(p.x - pil.x, p.y - pil.y) < pil.r + p.radius * 0.6) {
               p.dead = true;
               sfx.projectileImpact();
-              spawnPixels(
-                p.x,
-                p.y,
-                4,
-                p.friendly ? '#7df4ff' : p.tier === 'heavy' ? '#ff9836' : '#ff4f6d',
-                100
-              );
+              triggerProjectileImpact(p, state, spawnPixels, false);
               break;
             }
           }
@@ -9324,37 +10266,9 @@ import {
             }
           }
         } else {
-          const canDeflectShot = !p.unblockable && p.tier !== 'heavy';
+          if (p._pendingHit) continue;
           for (const pl of getLivingPlayers(ectx)) {
-            const dToPl = Math.hypot(pl.x - p.x, pl.y - p.y);
-            if (
-              canDeflectShot &&
-              ((pl.shieldActive && pl.shieldPowerWindow > 0) || pl.parryDeflectGrace > 0) &&
-              dToPl <= pl.radius + p.radius + 36
-            ) {
-              checkProjectileParry(pl);
-              break;
-            } else if (
-              pl.shieldActive &&
-              !p.unblockable &&
-              dToPl <= getShieldBubbleRadius(pl) + p.radius * 0.72
-            ) {
-              damagePlayer(pl, p.damage, p.x, p.y, {
-                canParry: canDeflectShot,
-                canShield: true,
-                unblockable: false
-              });
-              p.dead = true;
-              break;
-            } else if (dToPl <= pl.bulletRadius + p.radius * 0.82) {
-              damagePlayer(pl, p.damage, p.x, p.y, {
-                canParry: canDeflectShot,
-                canShield: !p.unblockable,
-                unblockable: Boolean(p.unblockable)
-              });
-              p.dead = true;
-              break;
-            }
+            if (resolveEnemyProjectileVsPlayer(p, pl)) break;
           }
         }
       }
@@ -9365,6 +10279,7 @@ import {
           if (p && !p.dead) state.projectiles[prWrite++] = p;
         }
         state.projectiles.length = prWrite;
+      }
       }
 
       {
@@ -9442,6 +10357,8 @@ import {
               clearTimeMs: state.lastWaveClearTimeMs,
               kills: state.kills,
               nextWaveIndex: state.waveIndex,
+              currentWaveIsBoss: Boolean(state.currentWaveIsBoss),
+              currentWaveIsWarden: Boolean(state.currentWaveIsWarden),
               players: state.players.map((pl) => ({
                 slot: pl.slot,
                 x: Math.round(pl.x),
@@ -9455,8 +10372,17 @@ import {
         }
       }
     } else {
-      // Co-op Peer Simulation Tick: 60fps World Entity Interpolation + Eligible Pickup Claims
+      // Co-op Peer Simulation Tick: 60fps World Entity Interpolation + Trails + Status Display Countdown
       interpolateWorldEntities(state, dt);
+      for (let i = 0; i < state.projectiles.length; i++) {
+        const pr = state.projectiles[i];
+        if (pr && !pr.dead) updateProjectileTrail(pr, dt);
+      }
+      for (let i = 0; i < state.players.length; i++) {
+        tickPlayerStatusEffects(state.players[i], dt, null, false);
+      }
+      guestViewFrame++;
+      guestObserveFrame(guestViewFrame);
 
       if (!player.downed && player.hp > 0) {
         for (const pk of state.pickups) {
@@ -9949,7 +10875,20 @@ import {
     }
   }
 
+  function updateWaveHud() {
+    if (!ui.waveHud || !ui.waveHudText) return;
+    const waveNum = Math.max(0, Math.trunc(Number(state.waveIndex) || 0)) + 1;
+    setTextVal(ui.waveHudText, `WAVE ${waveNum}`);
+    const isMajorBoss = Boolean(state.currentWaveIsBoss);
+    const isWarden = Boolean(state.currentWaveIsWarden);
+    const isBossWave = isMajorBoss || isWarden;
+    setClassFlag(ui.waveHud, 'is-boss', isBossWave);
+    setClassFlag(ui.waveHud, 'is-major-boss', isMajorBoss);
+    setClassFlag(ui.waveHud, 'is-warden', !isMajorBoss && isWarden);
+  }
+
   function updateHud() {
+    updateWaveHud();
     const hpInt = Math.ceil(player.hp);
     const hpPct = clamp((player.hp / player.maxHp) * 100, 0, 100);
     const trailPct = clamp((player.hpTrail / player.maxHp) * 100, 0, 100);
@@ -10032,9 +10971,9 @@ import {
         setClassFlag(ui.btnFullscreen, 'btn-intro-hidden', false);
         setClassFlag(ui.btnFullscreen, 'btn-intro-lock', true);
       }
-      if (ui.btnMute && t >= 0.42 * scale) {
-        setClassFlag(ui.btnMute, 'btn-intro-hidden', false);
-        setClassFlag(ui.btnMute, 'btn-intro-lock', true);
+      if (ui.btnHudSettings && t >= 0.42 * scale) {
+        setClassFlag(ui.btnHudSettings, 'btn-intro-hidden', false);
+        setClassFlag(ui.btnHudSettings, 'btn-intro-lock', true);
       }
       if (ui.btnPause && t >= (0.42 + 0.065) * scale) {
         setClassFlag(ui.btnPause, 'btn-intro-hidden', false);
@@ -10104,10 +11043,16 @@ import {
     let titleA = '';
     let titleB = '';
     let extraTitles = '';
+    let primaryBoss = null;
+    let anyBossInvuln = false;
     for (let i = 0; i < state.enemies.length; i++) {
       const b = state.enemies[i];
       if (!b || b.dead || !b.isBoss) continue;
       hasBoss = true;
+      if (!primaryBoss || (b.isMajorBoss && !primaryBoss.isMajorBoss)) {
+        primaryBoss = b;
+      }
+      if (isBossInvulnerable(b)) anyBossInvuln = true;
       totalHp += Math.max(0, b.hp);
       totalTrail += Math.max(0, b.hpTrail ?? b.hp);
       totalMax += Math.max(1, b.maxHp);
@@ -10119,9 +11064,39 @@ import {
       }
     }
     if (hasBoss) {
+      setClassFlag(ui.bossHud, 'is-invuln', anyBossInvuln);
       if (ui.bossName && titleA) {
-        const joined = titleB ? `${titleA} & ${titleB}${extraTitles}` : titleA;
+        let joined = titleB ? `${titleA} & ${titleB}${extraTitles}` : titleA;
+        if (!titleB && primaryBoss && (primaryBoss.maxPhases || 1) >= 2) {
+          if (anyBossInvuln) {
+            const nextP =
+              primaryBoss.pendingPhase ||
+              Math.min(primaryBoss.maxPhases || 3, (primaryBoss.phase || 1) + 1);
+            joined = `${joined} · WARD P${nextP}`;
+          } else {
+            joined = `${joined} · P${primaryBoss.phase || 1}/${primaryBoss.maxPhases}`;
+          }
+        }
         setTextVal(ui.bossName, joined);
+      }
+      if (ui.bossBarTicks) {
+        const thKey =
+          !titleB && primaryBoss && Array.isArray(primaryBoss.phaseThresholds)
+            ? primaryBoss.phaseThresholds.join(',')
+            : '';
+        if (ui.bossBarTicks._lastThKey !== thKey) {
+          ui.bossBarTicks._lastThKey = thKey;
+          if (!thKey) {
+            ui.bossBarTicks.innerHTML = '';
+          } else {
+            ui.bossBarTicks.innerHTML = primaryBoss.phaseThresholds
+              .map(
+                (f) =>
+                  `<span class="boss-phase-tick" style="left:${Number((f * 100).toFixed(2))}%"></span>`
+              )
+              .join('');
+          }
+        }
       }
       setStyleVal(ui.bossHpFill, 'width', `${round1(clamp((totalHp / totalMax) * 100, 0, 100))}%`);
       setStyleVal(
@@ -10129,6 +11104,8 @@ import {
         'width',
         `${round1(clamp((totalTrail / totalMax) * 100, 0, 100))}%`
       );
+    } else {
+      setClassFlag(ui.bossHud, 'is-invuln', false);
     }
 
     updateCoopPartyHud();
@@ -10894,22 +11871,247 @@ import {
   }
 
   // Screen-space (device pixel) co-op identity markers, hidden in solo play.
+  function syncSelfHpFrameTint() {
+    const track = document.getElementById('hp-track');
+    if (!track) return;
+    const coop = Boolean(net.active || state.players.length > 1) && state.mode === 'playing';
+    if (!coop || !player) {
+      track.style.removeProperty('--self-slot-color');
+      track.classList.remove('coop-self-tint');
+      return;
+    }
+    const slot = ((Math.trunc(Number(player.slot) || 0) % 4) + 4) % 4;
+    const color = player.paletteColor || getPaletteForSlot(slot).color;
+    track.style.setProperty('--self-slot-color', color);
+    track.classList.add('coop-self-tint');
+  }
+
+  function drawPlayerHealthBars(m, showCoop) {
+    const dpr = m.dpr || 1;
+    const viewScale = m.vp?.viewScale || state.viewScale || dpr;
+    const cssScale = viewScale / dpr;
+    const p = Math.max(1, Math.round(dpr));
+    const u = m.u || p;
+
+    // Draw teammates first, then self last so self's bar stays sharp on top if characters cross
+    const drawOrder = [];
+    for (let i = 0; i < state.players.length; i++) {
+      const pl = state.players[i];
+      if (!pl || pl.connected === false || pl.downed || pl.hp <= 0) continue;
+      if (pl !== player) drawOrder.push(pl);
+    }
+    if (player && !player.downed && player.hp > 0 && player.connected !== false) {
+      drawOrder.push(player);
+    }
+
+    for (let i = 0; i < drawOrder.length; i++) {
+      const pl = drawOrder[i];
+      const isSelf = pl === player;
+      const slot = ((Math.trunc(Number(pl.slot) || 0) % 4) + 4) % 4;
+      const palColor = pl.paletteColor || getPaletteForSlot(slot).color;
+      const maxHp = Math.max(1, Number(pl.maxHp) || 100);
+      const hp = clamp(Number(pl.hp) || 0, 0, maxHp);
+      const hpFrac = hp / maxHp;
+      const trail = clamp(Math.max(Number(pl.hpTrail) || 0, hp), 0, maxHp);
+      const trailFrac = trail / maxHp;
+      const isCrit = hpFrac <= 0.3;
+
+      const barW = (isSelf
+        ? Math.round(clamp(38 * cssScale, 26, 44))
+        : Math.round(clamp(32 * cssScale, 22, 36))) * p;
+      const barH = (isSelf
+        ? Math.round(clamp(5 * cssScale, 3, 5))
+        : Math.round(clamp(4 * cssScale, 3, 4))) * p;
+
+      const anchor = worldToScreen(pl.x, pl.y + 16);
+      const bx = Math.round(anchor.x - barW * 0.5);
+      let by = Math.round(anchor.y);
+      if (showCoop && isSelf) {
+        const foot = worldToScreen(pl.x, pl.y + 8);
+        const rx = Math.max(u * 6, Math.round(20 * viewScale));
+        const ry = Math.max(u * 2, Math.round(rx * 0.42));
+        const t = Math.max(1, Math.round(u * 0.75));
+        by = Math.max(by, Math.round(foot.y) + ry + t + p * 2);
+      }
+
+      ctx.save();
+      ctx.globalAlpha = showCoop && !isSelf ? 0.88 : 1;
+
+      // Outer dark pixel outline + 1px bottom drop shadow matching HUD .px-bar
+      ctx.fillStyle = '#050308';
+      ctx.fillRect(bx - p * 2, by - p * 2, barW + p * 4, barH + p * 5);
+
+      // In co-op, self gets flanking slot-colored pixel pips so self is instantly yours
+      if (showCoop && isSelf) {
+        ctx.fillStyle = '#050308';
+        ctx.fillRect(bx - p * 4, by - p, p * 2, barH + p * 2);
+        ctx.fillRect(bx + barW + p * 2, by - p, p * 2, barH + p * 2);
+        ctx.fillStyle = palColor;
+        ctx.fillRect(bx - p * 3, by, p, barH);
+        ctx.fillRect(bx + barW + p * 2, by, p, barH);
+      }
+
+      // Inner frame border matching HUD Vitality / steel palette
+      ctx.fillStyle = isSelf
+        ? (isCrit ? '#ff4f6d' : showCoop ? '#f2eadf' : '#a8243f')
+        : '#585058';
+      ctx.fillRect(bx - p, by - p, barW + p * 2, barH + p * 2);
+
+      // Dark void track
+      ctx.fillStyle = '#0b0710';
+      ctx.fillRect(bx, by, barW, barH);
+
+      // White hit-trail matching .hp-trail-fill
+      if (trailFrac > hpFrac) {
+        const trailW = Math.min(barW, Math.max(p, Math.round(barW * trailFrac)));
+        ctx.fillStyle = '#fff4e8';
+        ctx.fillRect(bx, by, trailW, barH);
+      }
+
+      // Live HP fill matching gritty HUD .hp-main-fill (self) / cloak slot color (teammates)
+      if (hpFrac > 0) {
+        const fillW = Math.min(barW, Math.max(p, Math.round(barW * hpFrac)));
+        if (isSelf) {
+          ctx.fillStyle = '#e02443';
+          ctx.fillRect(bx, by, fillW, barH);
+          if (barH >= p * 2) {
+            ctx.fillStyle = '#ff4f6d';
+            ctx.fillRect(bx, by, fillW, p);
+          }
+          if (barH >= p * 3) {
+            ctx.fillStyle = '#700d20';
+            ctx.fillRect(bx, by + barH - p, fillW, p);
+          }
+        } else {
+          ctx.fillStyle = palColor;
+          ctx.fillRect(bx, by, fillW, barH);
+          if (barH >= p * 3) {
+            ctx.fillStyle = 'rgba(5, 3, 8, 0.35)';
+            ctx.fillRect(bx, by + barH - p, fillW, p);
+          }
+        }
+      }
+
+      // 20-HP gritty pixel segment ticks matching #hp-segments
+      const segCount = Math.min(8, Math.floor(maxHp / 20));
+      if (segCount > 1) {
+        ctx.fillStyle = 'rgba(6, 3, 10, 0.82)';
+        for (let s = 1; s < segCount; s++) {
+          const sx = bx + Math.round((barW * (s * 20)) / maxHp);
+          if (sx > bx && sx < bx + barW - p) {
+            ctx.fillRect(sx, by, p, barH);
+          }
+        }
+      }
+
+      // Small gritty pixel status indicators directly under the player HP bar (Slow = Purple, Poison = Green)
+      const hasSlow = (pl.slowTimer || 0) > 0;
+      const hasPoison = (pl.poisonTimer || 0) > 0;
+      if (hasSlow || hasPoison) {
+        const unit = Math.max(p, Math.round(clamp(cssScale, 1, 2) * p));
+        const iconW = 7 * unit;
+        const iconH = 7 * unit;
+        const miniBarW = 14 * unit;
+        const badgeW = iconW + unit + miniBarW;
+        const gap = 3 * unit;
+        const totalW = hasSlow && hasPoison ? badgeW * 2 + gap : badgeW;
+        let curX = Math.round(anchor.x - totalW * 0.5);
+        const curY = by + barH + p * 4;
+
+        if (hasSlow) {
+          const frac = clamp((pl.slowTimer || 0) / Math.max(0.1, pl.slowMaxTimer || STATUS_EFFECT_CONFIG.slow.duration), 0, 1);
+          // 7x7 gritty purple shackle/chevron-down icon
+          ctx.fillStyle = '#050308';
+          ctx.fillRect(curX - p, curY - p, iconW + p * 2, iconH + p * 2);
+          ctx.fillStyle = '#200a38';
+          ctx.fillRect(curX, curY, iconW, iconH);
+          ctx.fillStyle = '#8a4cd8';
+          ctx.fillRect(curX + unit, curY + unit, 5 * unit, 2 * unit);
+          ctx.fillStyle = '#c79bff';
+          ctx.fillRect(curX + unit, curY + 2 * unit, 5 * unit, unit);
+          ctx.fillRect(curX + 2 * unit, curY + 3 * unit, 3 * unit, unit);
+          ctx.fillStyle = '#f4e6ff';
+          ctx.fillRect(curX + 3 * unit, curY + 4 * unit, unit, 2 * unit);
+          // Stepped purple timer bar
+          const mbX = curX + iconW + unit;
+          const mbY = curY + 2 * unit;
+          const mbH = 3 * unit;
+          ctx.fillStyle = '#050308';
+          ctx.fillRect(mbX - p, mbY - p, miniBarW + p * 2, mbH + p * 2);
+          ctx.fillStyle = '#180a26';
+          ctx.fillRect(mbX, mbY, miniBarW, mbH);
+          const fw = Math.max(unit, Math.round(miniBarW * frac));
+          ctx.fillStyle = '#8a4cd8';
+          ctx.fillRect(mbX, mbY, fw, mbH);
+          ctx.fillStyle = '#c79bff';
+          ctx.fillRect(mbX, mbY, fw, unit);
+          curX += badgeW + gap;
+        }
+
+        if (hasPoison) {
+          const frac = clamp((pl.poisonTimer || 0) / Math.max(0.1, pl.poisonMaxTimer || STATUS_EFFECT_CONFIG.poison.duration), 0, 1);
+          // 7x7 gritty green venom droplet icon
+          ctx.fillStyle = '#050308';
+          ctx.fillRect(curX - p, curY - p, iconW + p * 2, iconH + p * 2);
+          ctx.fillStyle = '#0e2812';
+          ctx.fillRect(curX, curY, iconW, iconH);
+          ctx.fillStyle = '#3ea83a';
+          ctx.fillRect(curX + 2 * unit, curY + 2 * unit, 3 * unit, 4 * unit);
+          ctx.fillRect(curX + unit, curY + 3 * unit, 5 * unit, 2 * unit);
+          ctx.fillStyle = '#7ae858';
+          ctx.fillRect(curX + 3 * unit, curY + unit, unit, 4 * unit);
+          ctx.fillRect(curX + 2 * unit, curY + 3 * unit, 3 * unit, 2 * unit);
+          ctx.fillStyle = '#e6ffd8';
+          ctx.fillRect(curX + 2 * unit, curY + 3 * unit, unit, unit);
+          // Stepped green timer bar
+          const mbX = curX + iconW + unit;
+          const mbY = curY + 2 * unit;
+          const mbH = 3 * unit;
+          ctx.fillStyle = '#050308';
+          ctx.fillRect(mbX - p, mbY - p, miniBarW + p * 2, mbH + p * 2);
+          ctx.fillStyle = '#0b1c0e';
+          ctx.fillRect(mbX, mbY, miniBarW, mbH);
+          const fw = Math.max(unit, Math.round(miniBarW * frac));
+          ctx.fillStyle = '#3ea83a';
+          ctx.fillRect(mbX, mbY, fw, mbH);
+          ctx.fillStyle = '#7ae858';
+          ctx.fillRect(mbX, mbY, fw, unit);
+        }
+      }
+
+      ctx.restore();
+    }
+  }
+
   function drawCoopIdentityMarkers() {
+    syncSelfHpFrameTint();
     const prev = ctx;
     ctx = getIdentityOverlayCtx();
-    if (state.mode !== 'playing' || !(net.active || state.players.length > 1)) {
+    const inArena = state.mode === 'playing' || state.mode === 'paused';
+    const showCoop = Boolean(net.active || state.players.length > 1);
+    if (!inArena) {
       if (state.mode === 'title' || state.mode === 'entering' || !net.active) identityTagOffsets.clear();
       ctx = prev;
       return;
     }
     const m = getCoopMarkerMetrics();
     const u = m.u;
-    const now = performance.now();
-    const elapsed = identityLastFrameAt ? Math.min(0.1, Math.max(0, (now - identityLastFrameAt) / 1000)) : 0;
-    identityLastFrameAt = now;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = false;
+
+    // Minimal gritty pixel health bar under every living player (solo & co-op)
+    drawPlayerHealthBars(m, showCoop);
+
+    if (!showCoop || state.mode !== 'playing') {
+      if (!net.active) identityTagOffsets.clear();
+      ctx.restore();
+      ctx = prev;
+      return;
+    }
+    const now = performance.now();
+    const elapsed = identityLastFrameAt ? Math.min(0.1, Math.max(0, (now - identityLastFrameAt) / 1000)) : 0;
+    identityLastFrameAt = now;
 
     const markers = [];
     for (let i = 0; i < state.players.length; i++) {
@@ -10930,7 +12132,7 @@ import {
         const ry = Math.max(u * 2, Math.round(rx * 0.42));
         const t = Math.max(1, Math.round(u * 0.75));
         ctx.save();
-        ctx.globalAlpha = 0.85;
+        ctx.globalAlpha = 1;
         for (let pass = 0; pass < 2; pass++) {
           ctx.fillStyle = pass === 0 ? '#09070b' : palColor;
           const grow = pass === 0 ? t : 0;
@@ -10953,7 +12155,7 @@ import {
       let chevronY = 0;
       if (isSelf) {
         const head = worldToScreen(pl.x, pl.y - 46);
-        const bob = downed ? 0 : Math.round(Math.sin(state.time * 4.5) * u);
+        const bob = downed || userSettings.reduceMotion ? 0 : Math.round(Math.sin(state.time * 4.2) * u * 1.4);
         x = Math.round(head.x);
         chevronY = Math.round(head.y) + bob - u * 7;
         baseline = chevronY - u * 3;
@@ -11077,16 +12279,17 @@ import {
         const cy = mk.chevronY + dy;
         ctx.save();
         ctx.globalAlpha = mk.downed ? 0.8 : 1;
+        const cu = Math.max(1, Math.round(u * 1.45));
         ctx.fillStyle = '#09070b';
-        ctx.fillRect(cx - u * 5, cy - u, u * 10, u * 3);
-        ctx.fillRect(cx - u * 4, cy + u * 2, u * 8, u * 2);
-        ctx.fillRect(cx - u * 3, cy + u * 4, u * 6, u * 2);
-        ctx.fillRect(cx - u * 2, cy + u * 6, u * 4, u * 2);
+        ctx.fillRect(cx - cu * 5, cy - cu, cu * 10, cu * 3);
+        ctx.fillRect(cx - cu * 4, cy + cu * 2, cu * 8, cu * 2);
+        ctx.fillRect(cx - cu * 3, cy + cu * 4, cu * 6, cu * 2);
+        ctx.fillRect(cx - cu * 2, cy + cu * 6, cu * 4, cu * 2);
         ctx.fillStyle = mk.color;
-        ctx.fillRect(cx - u * 4, cy, u * 8, u * 2);
-        ctx.fillRect(cx - u * 3, cy + u * 2, u * 6, u * 2);
-        ctx.fillRect(cx - u * 2, cy + u * 4, u * 4, u * 2);
-        ctx.fillRect(cx - u, cy + u * 6, u * 2, u);
+        ctx.fillRect(cx - cu * 4, cy, cu * 8, cu * 2);
+        ctx.fillRect(cx - cu * 3, cy + cu * 2, cu * 6, cu * 2);
+        ctx.fillRect(cx - cu * 2, cy + cu * 4, cu * 4, cu * 2);
+        ctx.fillRect(cx - cu, cy + cu * 6, cu * 2, cu);
         ctx.restore();
       }
       if (mk.text) {
@@ -11264,20 +12467,12 @@ import {
       }
     }
 
-    // 2. Smoldering ember zones
+    // 1b. Projectile impact floor scorch decals
+    updateAndDrawProjectileDecals(ctx, state, 0);
+
+    // 2. Smoldering ember zones (crisp pixel perimeter + flickering coals)
     for (const hz of state.hazardZones) {
-      const a = clamp(hz.life / hz.maxLife, 0, 1);
-      ctx.save();
-      ctx.translate(Math.round(hz.x), Math.round(hz.y));
-      ctx.strokeStyle = `rgba(255, 138, 42, ${0.55 * a})`;
-      ctx.fillStyle = `rgba(210, 68, 18, ${0.14 * a})`;
-      ctx.lineWidth = 2;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.arc(0, 0, Math.round(hz.r), 0, TAU);
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
+      drawPixelEmberZone(ctx, hz, state.time);
     }
 
     // 2b. Pulsing Ground Spawn Rifts (0.40s reinforcement portals)
@@ -11397,14 +12592,16 @@ import {
       drawCutStreaks();
     }
 
-    // 9. Projectiles & Arcing Flasks
+    // 9. Projectiles & Arcing Bombs/Embers
     if (atlas.loaded) {
+      if (state.projGalleryMode) {
+        drawProjectileGalleryOverlay();
+      }
       for (const p of state.projectiles) drawProjectile(p);
       for (const m of state.mortars) {
         if (m.elapsed < 0) continue;
-        drawPixelShadow(m.x, m.y + 4, 8, 4);
-        const spr = atlas.frames.vfx_flask[Math.floor(state.time * 10) % 2];
-        drawRotatedPixelSprite(spr, m.x, m.y - m.z, 2, 0, 1, 1);
+        drawPixelShadow(m.x, m.y + 4, 12, 6);
+        drawMortarSprite(ctx, m, state.time);
       }
     }
 
@@ -11438,6 +12635,10 @@ import {
         const ix = Math.round(ft.x);
         const iy = Math.round(ft.y);
         ctx.fillStyle = '#06030a';
+        ctx.fillText(ft.text, ix - 1, iy);
+        ctx.fillText(ft.text, ix + 1, iy);
+        ctx.fillText(ft.text, ix, iy - 1);
+        ctx.fillText(ft.text, ix, iy + 1);
         ctx.fillText(ft.text, ix + 2, iy + 2);
         ctx.fillStyle = ft.color;
         ctx.fillText(ft.text, ix, iy);
@@ -11826,19 +13027,9 @@ import {
       for (let i = 0; i < state.projectiles.length && n < MAX_LIGHTS; i++) {
         const pr = state.projectiles[i];
         if (!pr || pr.dead) continue;
-        if (pr.kind === 'crimson_wave' || pr.deflected) {
-          n = pushLight(n, pr.x, pr.y, 185, 0.80, 0.48, 0.96, 1.0);
-        } else if (pr.kind === 'boss_wave') {
-          n = pushLight(
-            n,
-            pr.x,
-            pr.y,
-            165,
-            0.65,
-            pr.unblockable ? 0.88 : 1.0,
-            0.36,
-            pr.unblockable ? 1.0 : 0.42
-          );
+        if (pr.kind === 'crimson_wave' || pr.deflected || pr.kind === 'boss_wave' || resolveProjectileSizeTier(pr) === 'large') {
+          const rgb = getProjectileLightRgb(pr);
+          n = pushLight(n, pr.x, pr.y, pr.kind === 'crimson_wave' ? 185 : 155, pr.friendly ? 0.80 : 0.55, rgb[0], rgb[1], rgb[2]);
         }
       }
 
@@ -11995,59 +13186,13 @@ import {
       ctx.fillRect(gx - 4, gy - 1, 8, 2);
     }
 
-    // Crisp outlined floor tag
-    const labelText = isLarge ? 'FULL' : '+25';
-    const labelY = iy - drawSize + 8 - zOff;
-    ctx.font = isLarge ? '10px "SanctumPixel", monospace' : '9px "SanctumPixel", monospace';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#09070b';
-    ctx.fillText(labelText, ix - 1, labelY);
-    ctx.fillText(labelText, ix + 1, labelY);
-    ctx.fillText(labelText, ix, labelY - 1);
-    ctx.fillText(labelText, ix, labelY + 1);
-    ctx.fillStyle = isLarge ? '#ffe08a' : '#ff8ca0';
-    ctx.fillText(labelText, ix, labelY);
     ctx.restore();
   }
 
   function drawAllTelegraphs() {
-    // 1. Tier 2 Heavy AOE: Arcing Mortar / Dropped Volatile Flask Target Circles (Bold Amber Dashed!)
+    // 1. Tier 2 Heavy AOE: Crisp Pixel Blast-Radius Markers for Bombs & Lobbed Embers
     for (const m of state.mortars) {
-      const t = clamp(Math.max(0, m.elapsed) / m.duration, 0, 1);
-      const tx = Math.round(m.targetX);
-      const ty = Math.round(m.targetY);
-      const r = Math.round(m.blastRadius);
-
-      ctx.save();
-      ctx.translate(tx, ty);
-      ctx.fillStyle = 'rgba(255, 152, 54, 0.16)';
-      ctx.beginPath();
-      ctx.arc(0, 0, r, 0, TAU);
-      ctx.fill();
-
-      ctx.fillStyle = 'rgba(255, 178, 72, 0.24)';
-      ctx.beginPath();
-      ctx.arc(0, 0, Math.max(4, Math.round(r * t)), 0, TAU);
-      ctx.fill();
-
-      ctx.setLineDash([7, 5]);
-      ctx.strokeStyle = '#ff9836';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(0, 0, r, 0, TAU);
-      ctx.stroke();
-
-      ctx.setLineDash([]);
-      ctx.strokeStyle = '#ffe28a';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(0, 0, Math.max(4, Math.round(r * t)), 0, TAU);
-      ctx.stroke();
-
-      ctx.fillStyle = '#ffe28a';
-      ctx.fillRect(-5, -1, 10, 2);
-      ctx.fillRect(-1, -5, 2, 10);
-      ctx.restore();
+      drawPixelMortarTelegraph(ctx, m);
     }
 
     // 2. All 12 Regular Archetype, 5 Warden & 5 Major Boss 1:1 Locked Telegraphs, Fissures & Miasma Waves
@@ -12409,9 +13554,37 @@ import {
       ctx.restore();
     }
     const spr = atlas.getPlayerSprite(slot, group, idx, pl.hurtFlash > 0);
-    const alpha =
+    let alpha =
       pl.iframes > 0 && pl.dashTimer <= 0 && Math.floor(state.time * 22) % 2 === 0 ? 0.6 : 1;
+    if (showCoopIdentity && pl !== player) alpha *= 0.85;
     drawAnchoredSprite(spr, ix, iy + 8, 2, pl.facing || 1, alpha);
+
+    // Subtle gritty on-sprite pixel cues for Slow (purple foot shackles) & Poison (green rising bubbles)
+    if ((pl.slowTimer || 0) > 0) {
+      const shPulse = (Math.floor(state.time * 8) & 1) === 0;
+      ctx.fillStyle = '#09070b';
+      ctx.fillRect(ix - 14, iy + 4, 28, 6);
+      ctx.fillStyle = '#51278f';
+      ctx.fillRect(ix - 12, iy + 5, 24, 4);
+      ctx.fillStyle = shPulse ? '#c79bff' : '#8a4cd8';
+      ctx.fillRect(ix - 10, iy + 6, 6, 2);
+      ctx.fillRect(ix + 4, iy + 6, 6, 2);
+      ctx.fillStyle = '#f4e6ff';
+      ctx.fillRect(ix - 2, iy + 6, 4, 2);
+    }
+    if ((pl.poisonTimer || 0) > 0) {
+      for (let b = 0; b < 3; b++) {
+        const phase = (state.time * 2.1 + b * 0.33) % 1;
+        const bx = ix + (b === 0 ? -10 : b === 1 ? 8 : 0) + Math.round(Math.sin(state.time * 6 + b * 2) * 2);
+        const by = Math.round(iy + 4 - phase * 26);
+        ctx.fillStyle = '#09070b';
+        ctx.fillRect(bx - 1, by - 1, 6, 6);
+        ctx.fillStyle = b === 2 ? '#7ae858' : '#3ea83a';
+        ctx.fillRect(bx, by, 4, 4);
+        ctx.fillStyle = '#e6ffd8';
+        ctx.fillRect(bx, by, 2, 2);
+      }
+    }
 
     // Scabbard Star-Glint & Coiled Focus Spark while charging Variable-Range Dash-Slash
     if (pl.attackState === 'iaijutsu_charge') {
@@ -12447,27 +13620,7 @@ import {
       }
     }
 
-    // Teammate Compact 26x4px Health Bar (labels & local YOU chevron handled cleanly below)
-    if (showCoopIdentity) {
-      const isTeammate = pl !== player;
-      ctx.save();
-      if (isTeammate) {
-        const bw = 26;
-        const bh = 4;
-        const bx = ix - (bw >> 1);
-        const by = iy - 47;
-        const hpFrac = clamp(pl.hp / Math.max(1, pl.maxHp || 100), 0, 1);
-        ctx.fillStyle = '#06030a';
-        ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
-        ctx.fillStyle = '#1b1124';
-        ctx.fillRect(bx, by, bw, bh);
-        if (hpFrac > 0) {
-          ctx.fillStyle = palColor;
-          ctx.fillRect(bx, by, Math.max(2, Math.round(bw * hpFrac)), bh);
-        }
-      }
-      ctx.restore();
-    }
+    // Under-character player health bars & co-op identity markers render crisply on the device-pixel overlay.
 
     // Smash Bros. Shrinking & Color-Shifting Endurance Bubble!
     if (pl.shieldActive) {
@@ -12538,7 +13691,10 @@ import {
       idx = clamp(getEnemySpriteFrame(e), 0, atlas.frames[group].length - 1);
     }
 
-    const spr = e.hurtFlash > 0
+    const invulnWardFlash =
+      isBossInvulnerable(e) &&
+      ((e.immuneFlashTimer || 0) > 0.13 || Math.floor(state.time * 10) % 8 === 0);
+    const spr = e.hurtFlash > 0 || invulnWardFlash
       ? atlas.tinted[group].white[idx]
       : e.unblockableMove && Math.floor(state.time * 16) % 2 === 0
       ? atlas.tinted[group].violet[idx]
@@ -12626,34 +13782,50 @@ import {
     }
   }
 
-  function drawProjectile(p) {
-    const ang = Math.atan2(p.vy, p.vx);
-    const phase = Math.floor(state.time * 12) % 2;
+  function drawProjectileGalleryOverlay() {
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
 
-    if (p.kind === 'crimson_wave') {
-      drawRotatedPixelSprite(atlas.frames.vfx_wave_cyan[phase], p.x, p.y, p.scale || 3, ang, 1, 1);
-    } else if (p.kind === 'glaive_lance') {
-      const spr = atlas.tinted.vfx_thrust.violet[phase] || atlas.frames.vfx_thrust[phase];
-      drawRotatedPixelSprite(spr, p.x, p.y, p.scale || 2, ang, 1, 1);
-    } else if (p.kind === 'boss_wave') {
-      const spr = p.unblockable
-        ? (Math.floor(state.time * 18) % 2 === 0
-            ? atlas.tinted.vfx_boss_wave.violet[phase]
-            : atlas.tinted.vfx_boss_wave.white[phase])
-        : p.tier === 'heavy'
-        ? atlas.tinted.vfx_boss_wave.gold[phase]
-        : atlas.frames.vfx_boss_wave[phase];
-      drawRotatedPixelSprite(spr, p.x, p.y, p.scale || 2, ang, 1, 1);
-    } else {
-      const spr = p.deflected
-        ? atlas.tinted.vfx_orb.cyan[phase]
-        : p.unblockable
-        ? atlas.tinted.vfx_orb.violet[phase]
-        : p.tier === 'heavy'
-        ? atlas.tinted.vfx_orb.gold[phase]
-        : atlas.frames.vfx_orb[phase];
-      drawRotatedPixelSprite(spr, p.x, p.y, p.scale || 2, 0, 1, 1);
+    const cx = Math.round(ARENA.w * 0.5);
+    const drawBanner = (y, text) => {
+      ctx.fillStyle = '#09070b';
+      ctx.fillRect(cx - 560, y - 16, 1120, 28);
+      ctx.fillStyle = '#2d2333';
+      ctx.fillRect(cx - 558, y - 14, 1116, 2);
+      ctx.fillStyle = '#f2eadf';
+      ctx.font = '13px "SanctumPixel", monospace';
+      ctx.fillText(text, cx, y);
+    };
+
+    drawBanner(120, '1. COLOR = EFFECT  (MATCHES REAL PARRY / SHIELD LOGIC)');
+    drawBanner(340, '2. SIZE = DAMAGE  (SMALL <=24  ·  MEDIUM 25-39  ·  LARGE >=40)');
+    drawBanner(572, '3. SHAPE = BEHAVIOR FAMILY  &  MOVEMENT PATTERNS');
+
+    for (let i = 0; i < state.projectiles.length; i++) {
+      const p = state.projectiles[i];
+      if (!p || !p._gallery) continue;
+      const px = Math.round(p.x);
+      const py = Math.round(p.y);
+      // Clean non-overlapping pixel specimen plate with generous headroom for large 5x sprites
+      ctx.fillStyle = 'rgba(9, 7, 11, 0.76)';
+      ctx.fillRect(px - 86, py - 48, 172, 128);
+      ctx.strokeStyle = '#3c3044';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(px - 86, py - 48, 172, 128);
+
+      ctx.font = '8.5px "SanctumPixel", monospace';
+      ctx.fillStyle = '#f2eadf';
+      ctx.fillText(p._label || '', px, py + 54);
+      ctx.font = '7.5px "SanctumPixel", monospace';
+      ctx.fillStyle = '#a39ba3';
+      ctx.fillText(p._sub || '', px, py + 69);
     }
+    ctx.restore();
+  }
+
+  function drawProjectile(p) {
+    drawProjectileSprite(ctx, p, state.time);
   }
 
   function drawPixelReticle(mx, my) {
@@ -12747,6 +13919,29 @@ import {
     }
   }
 
+  const safeAreaProbe = { el: null };
+  function readSafeAreaInset(side) {
+    try {
+      if (!safeAreaProbe.el) {
+        const el = document.createElement('div');
+        el.setAttribute('aria-hidden', 'true');
+        el.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:0;';
+        document.body.appendChild(el);
+        safeAreaProbe.el = el;
+      }
+      const el = safeAreaProbe.el;
+      el.style.paddingLeft = '0px';
+      el.style.paddingBottom = '0px';
+      if (side === 'left') el.style.paddingLeft = 'env(safe-area-inset-left, 0px)';
+      else el.style.paddingBottom = 'env(safe-area-inset-bottom, 0px)';
+      const cs = getComputedStyle(el);
+      const v = parseFloat(side === 'left' ? cs.paddingLeft : cs.paddingBottom) || 0;
+      return Math.max(0, Math.round(v));
+    } catch {
+      return 0;
+    }
+  }
+
   function layoutTouchControls(resetToHome = false) {
     const vp = getViewportMetrics();
     const vw = vp.width;
@@ -12779,7 +13974,9 @@ import {
       : 8;
 
     // Floating left joystick: can spawn ANYWHERE in the left 58% zone!
-    const joySize = Math.round(clamp(vh * 0.29, 92, 120));
+    const joySize = userSettings.stickMode === 'floating'
+      ? Math.round(clamp(vh * 0.29, 92, 120))
+      : Math.round(clamp(vh * 0.36, 118, 156));
     const joyHalf = joySize * 0.5;
     const joyMinX = Math.round(joyHalf + 6);
     const joyMaxX = Math.max(joyMinX, Math.round(splitX - joyHalf - 4));
@@ -12787,6 +13984,8 @@ import {
     const joyMaxY = Math.max(joyMinY, Math.round(vh - joyHalf - 6));
     const joyHomeX = clamp(Math.round(Math.max(joyHalf + hudPadX + 14, vw * 0.14)), joyMinX, joyMaxX);
     const joyHomeY = clamp(Math.round(vh - joyHalf - clamp(vh * 0.08, 16, 36)), joyMinY, joyMaxY);
+    const safeL = readSafeAreaInset('left');
+    const safeB = readSafeAreaInset('bottom');
 
     touchLayout.joySize = joySize;
     touchLayout.joyHalf = joyHalf;
@@ -12794,8 +13993,8 @@ import {
     touchLayout.joyMaxX = joyMaxX;
     touchLayout.joyMinY = joyMinY;
     touchLayout.joyMaxY = joyMaxY;
-    touchLayout.joyHomeX = joyHomeX;
-    touchLayout.joyHomeY = joyHomeY;
+    touchLayout.joyHomeX = clamp(joyHomeX + safeL, joyMinX, joyMaxX);
+    touchLayout.joyHomeY = clamp(joyHomeY - safeB, joyMinY, joyMaxY);
 
     // Right thumb-arc action cluster: substantially larger (76-88px primary, 72-80px secondary)
     const slashSize = Math.round(clamp(vh * 0.225, 76, 88));
@@ -12844,8 +14043,8 @@ import {
     touchLayout.actHomeY = actHomeY;
 
     if (resetToHome || dimsChanged || !touchLayout.joyCustom) {
-      touchLayout.joyX = joyHomeX;
-      touchLayout.joyY = joyHomeY;
+      touchLayout.joyX = touchLayout.joyHomeX;
+      touchLayout.joyY = touchLayout.joyHomeY;
       if (resetToHome || dimsChanged) touchLayout.joyCustom = false;
     } else {
       touchLayout.joyX = clamp(touchLayout.joyX, joyMinX, joyMaxX);
@@ -12896,6 +14095,7 @@ import {
   function resize() {
     const vp = getViewportMetrics();
     const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+    setProjectileCacheDpr(dpr);
     state.dpr = dpr;
     state.cssWidth = vp.width;
     state.cssHeight = vp.height;
@@ -13304,6 +14504,38 @@ import {
     { passive: true }
   );
 
+
+  function applyFixedJoyFromPoint(clientX, clientY) {
+    const maxJoyR = getMaxJoyRadius();
+    let dx = clientX - input.joyOriginX;
+    let dy = clientY - input.joyOriginY;
+    const dist = Math.hypot(dx, dy);
+    const clamped = Math.min(dist, maxJoyR);
+    const ang = Math.atan2(dy, dx);
+    const kx = Math.round(Math.cos(ang) * clamped);
+    const ky = Math.round(Math.sin(ang) * clamped);
+    ui.touchJoyKnob.style.transform = 'translate(' + kx + 'px, ' + ky + 'px)';
+    const norm = maxJoyR > 0 ? clamped / maxJoyR : 0;
+    if (norm < 0.12) {
+      input.joyDX = 0;
+      input.joyDY = 0;
+      input.joyMag = 0;
+      ui.touchJoyBase.classList.remove('moving');
+      clearJoyDirClasses();
+    } else {
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
+      input.joyDX = cosA * norm;
+      input.joyDY = sinA * norm;
+      input.joyMag = norm;
+      ui.touchJoyBase.classList.add('moving');
+      ui.touchJoyBase.classList.toggle('dir-e', cosA > 0.35);
+      ui.touchJoyBase.classList.toggle('dir-w', cosA < -0.35);
+      ui.touchJoyBase.classList.toggle('dir-s', sinA > 0.35);
+      ui.touchJoyBase.classList.toggle('dir-n', sinA < -0.35);
+    }
+  }
+
   function getMaxJoyRadius() {
     const baseW = touchLayout.joySize || ui.touchJoyBase.offsetWidth || 100;
     return Math.max(36, Math.round(baseW * 0.42));
@@ -13325,14 +14557,27 @@ import {
       if (input.joyId !== null) return;
       const t = e.changedTouches[0];
       input.joyId = t.identifier;
-      placeJoyAnchor(t.clientX, t.clientY);
-      input.joyOriginX = t.clientX;
-      input.joyOriginY = t.clientY;
+      if (userSettings.stickMode === 'floating') {
+        placeJoyAnchor(t.clientX, t.clientY);
+        input.joyOriginX = t.clientX;
+        input.joyOriginY = t.clientY;
+      } else {
+        touchLayout.joyCustom = false;
+        touchLayout.joyX = touchLayout.joyHomeX;
+        touchLayout.joyY = touchLayout.joyHomeY;
+        applyTouchPositions();
+        input.joyOriginX = touchLayout.joyX;
+        input.joyOriginY = touchLayout.joyY;
+        triggerHaptic(12);
+      }
 
       ui.touchJoyBase.classList.add('active');
       ui.touchJoyBase.classList.remove('moving');
       clearJoyDirClasses();
       ui.touchJoyKnob.style.transform = 'translate(0px, 0px)';
+      if (userSettings.stickMode !== 'floating') {
+        applyFixedJoyFromPoint(t.clientX, t.clientY);
+      }
     },
     { passive: false }
   );
@@ -13350,8 +14595,9 @@ import {
           let dy = t.clientY - input.joyOriginY;
           let dist = Math.hypot(dx, dy);
 
+          const fixedStick = userSettings.stickMode !== 'floating';
           // Softly leash the floating reticle when thumb drifts far so direction reversals stay instant
-          if (dist > leashR) {
+          if (!fixedStick && dist > leashR) {
             const angL = Math.atan2(dy, dx);
             const pull = dist - leashR;
             input.joyOriginX += Math.cos(angL) * pull;
@@ -13370,7 +14616,8 @@ import {
           ui.touchJoyKnob.style.transform = `translate(${kx}px, ${ky}px)`;
 
           const norm = clamped / maxJoyR;
-          if (norm < 0.15) {
+          const dead = fixedStick ? 0.12 : 0.15;
+          if (norm < dead) {
             input.joyDX = 0;
             input.joyDY = 0;
             input.joyMag = 0;
@@ -13753,22 +15000,6 @@ import {
   function toggleMute() {
     sfx.muted = !sfx.muted;
     music.setMuted(sfx.muted);
-    if (ui.iconSoundOn && ui.iconSoundOff) {
-      ui.iconSoundOn.classList.toggle('hidden', sfx.muted);
-      ui.iconSoundOff.classList.toggle('hidden', !sfx.muted);
-    }
-    if (ui.btnMute) {
-      ui.btnMute.classList.toggle('is-muted', sfx.muted);
-      ui.btnMute.setAttribute('aria-pressed', String(sfx.muted));
-    }
-    if (ui.iconTitleSoundOn && ui.iconTitleSoundOff) {
-      ui.iconTitleSoundOn.classList.toggle('hidden', sfx.muted);
-      ui.iconTitleSoundOff.classList.toggle('hidden', !sfx.muted);
-    }
-    if (ui.btnTitleMute) {
-      ui.btnTitleMute.classList.toggle('is-muted', sfx.muted);
-      ui.btnTitleMute.setAttribute('aria-pressed', String(sfx.muted));
-    }
   }
 
   ui.btnStart.addEventListener('click', () => {
@@ -13932,6 +15163,20 @@ import {
   // Settings modal handlers
   ui.btnTitleSettings?.addEventListener('click', () => openSettingsModal(ui.titleScreen));
   ui.btnOpenSettingsLink?.addEventListener('click', () => openSettingsModal(ui.titleScreen));
+  ui.btnHudSettings?.addEventListener('click', () => {
+    if (state.mode !== 'playing') return;
+    hidePauseConfirm();
+    clearKeycapHint();
+    resetTouchInputs();
+    if (net.active) {
+      state.coopMenuOpen = true;
+    } else {
+      state.mode = 'paused';
+      sfx.uiPause(true);
+    }
+    syncControlOverlays();
+    openSettingsModal(null, { returnToGame: true });
+  });
   ui.btnPauseSettings?.addEventListener('click', () => {
     hidePauseConfirm();
     openSettingsModal(ui.pauseScreen);
@@ -13943,6 +15188,10 @@ import {
   });
   ui.setSfxVol?.addEventListener('input', (e) => {
     userSettings.sfxVol = normalizeVolume(Number(e.target.value), 0);
+    if (sfx.muted && userSettings.sfxVol > 0) {
+      sfx.muted = false;
+      music.setMuted(false);
+    }
     sfx.uiSliderTick(userSettings.sfxVol / 100);
     saveUserSettings();
     applyUserSettings();
@@ -13956,12 +15205,20 @@ import {
     e.preventDefault();
     e.stopPropagation();
     userSettings.sfxVol = clamp(next, 0, 100);
+    if (sfx.muted && userSettings.sfxVol > 0) {
+      sfx.muted = false;
+      music.setMuted(false);
+    }
     saveUserSettings();
     applyUserSettings();
   });
   ui.setMusicVol?.addEventListener('input', (e) => {
     music.unlock();
     userSettings.musicVol = normalizeVolume(Number(e.target.value), 0);
+    if (sfx.muted && userSettings.musicVol > 0) {
+      sfx.muted = false;
+      music.setMuted(false);
+    }
     sfx.uiSliderTick(userSettings.musicVol / 100);
     saveUserSettings();
     applyUserSettings();
@@ -13976,8 +15233,20 @@ import {
     e.stopPropagation();
     music.unlock();
     userSettings.musicVol = clamp(next, 0, 100);
+    if (sfx.muted && userSettings.musicVol > 0) {
+      sfx.muted = false;
+      music.setMuted(false);
+    }
     saveUserSettings();
     applyUserSettings();
+  });
+
+  ui.setStickMode?.addEventListener('click', () => {
+    userSettings.stickMode = userSettings.stickMode === 'floating' ? 'fixed' : 'floating';
+    sfx.uiToggle(userSettings.stickMode === 'floating');
+    saveUserSettings();
+    syncSettingsDom();
+    if (typeof layoutTouchControls === 'function') layoutTouchControls(true);
   });
 
   ui.setReduceMotion?.addEventListener('click', () => {
@@ -14165,7 +15434,6 @@ import {
   ui.btnTitleFs?.addEventListener('click', () => {
     toggleFullscreen();
   });
-  ui.btnTitleMute?.addEventListener('click', toggleMute);
   function handleFullscreenChange() {
     const active = isFullscreenActive();
     syncFullscreenKeyboardLock();
@@ -14191,7 +15459,6 @@ import {
   syncFullscreenKeyboardLock();
   syncFullscreenButton();
 
-  ui.btnMute.addEventListener('click', toggleMute);
   ui.btnPause.addEventListener('click', () => {
     if (state.mode === 'playing') {
       if (net.active && state.coopMenuOpen) closePauseMenu();
@@ -14224,6 +15491,36 @@ import {
     ENEMY_IDS,
     WARDEN_IDS,
     BOSS_IDS,
+    BOSS_PER_HIT_CAP_FRAC,
+    BOSS_INVULN_DURATION,
+    computeBossPartyHpScale,
+    getBossPhaseThresholds,
+    computeBossThresholdHps,
+    getBossPerHitCap,
+    isBossInvulnerable,
+    triggerBossImmuneFeedback,
+    checkAndTriggerBossPhaseTransition,
+    seedEnemyRng,
+    STATUS_EFFECT_CONFIG,
+    resolveProjectileEffect,
+    resolveProjectileShape,
+    resolveProjectileSizeTier,
+    resolveProjectileMoveType,
+    isProjectileParryable,
+    isProjectileUnblockable,
+    applyPlayerStatusEffect,
+    getPlayerSlowMult,
+    clearPlayerStatusEffects,
+    buildProjectileGalleryItems,
+    emitBulletRing,
+    emitSpiralStep,
+    emitAimedBurstPellet,
+    emitShotgunFan,
+    emitBulletWallWithGaps,
+    emitSlowBigOrbs,
+    emitBoomerangVolley,
+    emitSplittingOrb,
+    emitSineWaveFan,
     getPaletteForSlot,
     sanitizeCallsign,
     normalizeRoomCode,
@@ -14290,13 +15587,13 @@ import {
     submitRunToLeaderboard,
     parseDebugSandboxConfig,
     applyDebugSandbox: applyDebugSandboxFromUrl,
-    jumpToBossWave(bossNum = 4) {
+    jumpToBossWave(bossNum = 4, seed = null) {
       if (!atlas.loaded) return;
-      jumpToBossWave(bossNum);
+      jumpToBossWave(bossNum, seed);
     },
-    jumpToWardenWave(wardenNum = 1) {
+    jumpToWardenWave(wardenNum = 1, seed = null) {
       if (!atlas.loaded) return;
-      jumpToWardenWave(wardenNum);
+      jumpToWardenWave(wardenNum, seed);
     }
   };
 
