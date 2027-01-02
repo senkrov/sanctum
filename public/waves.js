@@ -7,7 +7,9 @@ import {
   ENEMY_IDS,
   WARDEN_IDS,
   BOSS_IDS,
+  ENEMY_ROLES,
   ARCHETYPE_DEFS,
+  getEnemyRole,
   autoCollectPersistentDrops,
   respawnDownedPlayersOnWaveClear,
   resolveArenaBoundsAndPillars
@@ -296,19 +298,20 @@ export function applyArenaLayoutForWave(arena, players, waveNumber, extraEntitie
 // 2. STAGGERED UNLOCK SCHEDULE ACROSS WAVES 1–50
 // ----------------------------------------------------------------------------
 export const ARCHETYPE_UNLOCK_WAVES = Object.freeze({
-  // 12 Regular Enemies
-  ghoul: 1,
-  acolyte: 3,
-  knight: 6,
-  shieldbearer: 9,
-  bomber: 12,
-  crossbow: 16,
-  wraith: 19,
-  flagellant: 22,
-  chanter: 26,
-  lancer: 31,
-  censer: 36,
-  executioner: 41,
+  // 12 Regular Enemies — all 5 tactical roles (rusher, kiter, flanker, shielder, summoner)
+  // introduced cleanly across Waves 1–8 and mixed throughout Waves 1–20+
+  ghoul: 1,         // rusher (lunge + multi_combo)
+  acolyte: 2,       // kiter (ranged)
+  wraith: 3,        // flanker (circles behind + multi_combo + lunge)
+  knight: 4,        // rusher vanguard (charge + wide_sweep)
+  shieldbearer: 6,  // shielder (frontal tower shield + ground_slam + lunge)
+  chanter: 8,       // summoner (summons thralls + blood tether)
+  bomber: 12,       // kiter (mortars)
+  crossbow: 16,     // kiter (sniper)
+  flagellant: 22,   // rusher (wide_sweep + annular whip)
+  lancer: 31,       // flanker (pike lunge + sidestep)
+  censer: 36,       // kiter (miasma zone)
+  executioner: 41,  // rusher heavy (wide_sweep + fissure)
 
   // 5 Mid-Boss Wardens (*5 waves)
   midboss_gatekeeper: 5,
@@ -391,7 +394,7 @@ const HANDCRAFTED_WAVES_1_TO_50 = Object.freeze([
     title: 'FIRST BLOOD AT THE GATE',
     milestone: 'standard',
     spotlightUnlock: 'ghoul',
-    spotlight: 'NEW FOE · GHOUL THRALL',
+    spotlight: 'NEW FOE · GHOUL THRALL (RUSHER)',
     groups: [
       { delay: 0.15, whenAliveAtMost: null, gate: 'north', spawns: [s('ghoul', 3)] },
       { delay: 3.8, whenAliveAtMost: 2, gate: 'pincer_ew', spawns: [s('ghoul', 3)] }
@@ -399,32 +402,35 @@ const HANDCRAFTED_WAVES_1_TO_50 = Object.freeze([
   },
   {
     wave: 2,
-    title: 'COURTYARD PACK',
+    title: 'VESPER INITIATES',
     milestone: 'standard',
+    spotlightUnlock: 'acolyte',
+    spotlight: 'NEW FOE · SANGUINE ACOLYTE (KITER)',
     groups: [
-      { delay: 0.15, whenAliveAtMost: null, gate: 'pincer_ns', spawns: [s('ghoul', 4)] },
-      { delay: 3.8, whenAliveAtMost: 2, gate: 'corners', spawns: [s('ghoul', 4)] }
+      { delay: 0.15, whenAliveAtMost: null, gate: 'north', spawns: [s('acolyte', 2), s('ghoul', 2)] },
+      { delay: 4.0, whenAliveAtMost: 2, gate: 'south', spawns: [s('acolyte', 2), s('ghoul', 2)] }
     ]
   },
   {
     wave: 3,
-    title: 'VESPER INITIATES',
+    title: 'SHADOWS AT YOUR BACK',
     milestone: 'standard',
-    spotlightUnlock: 'acolyte',
-    spotlight: 'NEW FOE · SANGUINE ACOLYTE',
+    spotlightUnlock: 'wraith',
+    spotlight: 'NEW FOE · WRAITH STALKER (FLANKER)',
     groups: [
-      { delay: 0.15, whenAliveAtMost: null, gate: 'north', spawns: [s('acolyte', 2), s('ghoul', 2)] },
-      { delay: 4.2, whenAliveAtMost: 2, gate: 'south', spawns: [s('acolyte', 2), s('ghoul', 3)] }
+      { delay: 0.15, whenAliveAtMost: null, gate: 'corners', spawns: [s('wraith', 2), s('ghoul', 2)] },
+      { delay: 4.2, whenAliveAtMost: 2, gate: 'pincer_ew', spawns: [s('wraith', 1), s('acolyte', 2), s('ghoul', 2)] }
     ]
   },
   {
     wave: 4,
-    title: 'CRIMSON CROSSFIRE',
+    title: 'HALBERDS AT DUSK',
     milestone: 'standard',
+    spotlightUnlock: 'knight',
+    spotlight: 'NEW FOE · IRON HALBERDIER (VANGUARD)',
     groups: [
-      { delay: 0.15, whenAliveAtMost: null, gate: 'pincer_ew', spawns: [s('acolyte', 2), s('ghoul', 3)] },
-      { delay: 4.0, whenAliveAtMost: 2, gate: 'north', spawns: [s('ghoul', 3), s('acolyte', 1)] },
-      { delay: 7.6, whenAliveAtMost: 2, gate: 'south', spawns: [s('acolyte', 2), s('ghoul', 2)] }
+      { delay: 0.15, whenAliveAtMost: null, gate: 'north', spawns: [s('knight', 1), s('acolyte', 2), s('ghoul', 2)] },
+      { delay: 4.2, whenAliveAtMost: 2, gate: 'pincer_ew', spawns: [s('knight', 1), s('wraith', 2), s('acolyte', 1)] }
     ]
   },
   {
@@ -435,48 +441,47 @@ const HANDCRAFTED_WAVES_1_TO_50 = Object.freeze([
     spotlight: 'WARDEN · THE OSSUARY GATEKEEPER',
     groups: [
       { delay: 0.15, whenAliveAtMost: null, gate: 'boss', spawns: [s('midboss_gatekeeper', 1), s('ghoul', 2)] },
-      { delay: 4.5, whenAliveAtMost: 2, gate: 'pincer_ew', spawns: [s('acolyte', 2), s('ghoul', 2)] }
+      { delay: 4.5, whenAliveAtMost: 2, gate: 'pincer_ew', spawns: [s('acolyte', 2), s('wraith', 1)] }
     ]
   },
   {
     wave: 6,
-    title: 'HALBERDS AT DUSK',
+    title: 'WALL OF BONE',
     milestone: 'standard',
-    spotlightUnlock: 'knight',
-    spotlight: 'NEW FOE · IRON HALBERDIER',
+    spotlightUnlock: 'shieldbearer',
+    spotlight: 'NEW FOE · OSSUARY BULWARK (SHIELDER)',
     groups: [
-      { delay: 0.15, whenAliveAtMost: null, gate: 'north', spawns: [s('knight', 1), s('ghoul', 3)] },
-      { delay: 4.2, whenAliveAtMost: 2, gate: 'south', spawns: [s('knight', 1), s('acolyte', 2)] }
+      { delay: 0.15, whenAliveAtMost: null, gate: 'north', spawns: [s('shieldbearer', 2), s('acolyte', 2)] },
+      { delay: 3.6, whenAliveAtMost: 3, gate: 'pincer_ew', spawns: [s('shieldbearer', 1), s('wraith', 2), s('ghoul', 3)] }
     ]
   },
   {
     wave: 7,
-    title: 'IRON AND ASH',
+    title: 'IRON PHALANX & FLANK',
     milestone: 'standard',
     groups: [
-      { delay: 0.15, whenAliveAtMost: null, gate: 'pincer_ew', spawns: [s('knight', 1), s('acolyte', 2), s('ghoul', 2)] },
-      { delay: 4.4, whenAliveAtMost: 2, gate: 'pincer_ns', spawns: [s('knight', 2), s('ghoul', 2)] }
+      { delay: 0.15, whenAliveAtMost: null, gate: 'pincer_ew', spawns: [s('shieldbearer', 1), s('knight', 1), s('acolyte', 2)] },
+      { delay: 3.6, whenAliveAtMost: 3, gate: 'corners', spawns: [s('wraith', 2), s('ghoul', 2), s('knight', 1), s('acolyte', 1)] }
     ]
   },
   {
     wave: 8,
-    title: 'SANCTUM VANGUARD',
+    title: 'RITE OF THE SUMMONER',
     milestone: 'standard',
+    spotlightUnlock: 'chanter',
+    spotlight: 'NEW FOE · BLOOD CHANTER (SUMMONER)',
     groups: [
-      { delay: 0.15, whenAliveAtMost: null, gate: 'north', spawns: [s('knight', 2), s('acolyte', 2)] },
-      { delay: 4.0, whenAliveAtMost: 2, gate: 'corners', spawns: [s('ghoul', 4), s('acolyte', 1)] },
-      { delay: 7.8, whenAliveAtMost: 3, gate: 'south', spawns: [s('knight', 1), s('acolyte', 2)] }
+      { delay: 0.15, whenAliveAtMost: null, gate: 'north', spawns: [s('chanter', 1), s('shieldbearer', 2), s('ghoul', 2)] },
+      { delay: 3.8, whenAliveAtMost: 3, gate: 'pincer_ew', spawns: [s('chanter', 1), s('wraith', 2), s('acolyte', 2)] }
     ]
   },
   {
     wave: 9,
-    title: 'WALL OF BONE',
+    title: 'SANCTUM VANGUARD',
     milestone: 'standard',
-    spotlightUnlock: 'shieldbearer',
-    spotlight: 'NEW FOE · OSSUARY BULWARK',
     groups: [
-      { delay: 0.15, whenAliveAtMost: null, gate: 'north', spawns: [s('shieldbearer', 2), s('acolyte', 1)] },
-      { delay: 4.4, whenAliveAtMost: 2, gate: 'pincer_ew', spawns: [s('shieldbearer', 1), s('knight', 1), s('ghoul', 3)] }
+      { delay: 0.15, whenAliveAtMost: null, gate: 'north', spawns: [s('shieldbearer', 2), s('chanter', 1), s('acolyte', 2)] },
+      { delay: 3.6, whenAliveAtMost: 3, gate: 'corners', spawns: [s('knight', 1), s('wraith', 2), s('ghoul', 2), s('acolyte', 1)] }
     ]
   },
   {
@@ -487,7 +492,7 @@ const HANDCRAFTED_WAVES_1_TO_50 = Object.freeze([
     spotlight: 'SANCTUM BOSS · THE IRON WARDEN',
     groups: [
       { delay: 0.15, whenAliveAtMost: null, gate: 'boss', spawns: [s('boss_warden', 1)] },
-      { delay: 4.6, whenAliveAtMost: 2, gate: 'pincer_ew', spawns: [s('ghoul', 2), s('acolyte', 1)] }
+      { delay: 4.6, whenAliveAtMost: 2, gate: 'pincer_ew', spawns: [s('shieldbearer', 1), s('acolyte', 1), s('wraith', 1)] }
     ]
   },
 
@@ -497,8 +502,8 @@ const HANDCRAFTED_WAVES_1_TO_50 = Object.freeze([
     title: 'CLOISTER COLONNADE',
     milestone: 'standard',
     groups: [
-      { delay: 0.15, whenAliveAtMost: null, gate: 'west', spawns: [s('shieldbearer', 1), s('knight', 1), s('ghoul', 2)] },
-      { delay: 4.2, whenAliveAtMost: 2, gate: 'east', spawns: [s('acolyte', 3), s('shieldbearer', 1)] }
+      { delay: 0.15, whenAliveAtMost: null, gate: 'west', spawns: [s('shieldbearer', 2), s('chanter', 1), s('ghoul', 2)] },
+      { delay: 3.6, whenAliveAtMost: 3, gate: 'east', spawns: [s('acolyte', 2), s('wraith', 2), s('knight', 1), s('shieldbearer', 1)] }
     ]
   },
   {
@@ -506,10 +511,10 @@ const HANDCRAFTED_WAVES_1_TO_50 = Object.freeze([
     title: 'VOLATILE VESPERS',
     milestone: 'standard',
     spotlightUnlock: 'bomber',
-    spotlight: 'NEW FOE · CINDER ALCHEMIST',
+    spotlight: 'NEW FOE · CINDER ALCHEMIST (KITER)',
     groups: [
-      { delay: 0.15, whenAliveAtMost: null, gate: 'north', spawns: [s('bomber', 2), s('ghoul', 2)] },
-      { delay: 4.2, whenAliveAtMost: 2, gate: 'south', spawns: [s('bomber', 2), s('shieldbearer', 1), s('ghoul', 2)] }
+      { delay: 0.15, whenAliveAtMost: null, gate: 'north', spawns: [s('bomber', 2), s('shieldbearer', 1), s('ghoul', 2)] },
+      { delay: 3.6, whenAliveAtMost: 3, gate: 'south', spawns: [s('bomber', 1), s('chanter', 1), s('wraith', 2), s('knight', 1)] }
     ]
   },
   {
@@ -517,8 +522,8 @@ const HANDCRAFTED_WAVES_1_TO_50 = Object.freeze([
     title: 'ALCHEMICAL AISLE',
     milestone: 'standard',
     groups: [
-      { delay: 0.15, whenAliveAtMost: null, gate: 'pincer_ew', spawns: [s('knight', 1), s('bomber', 2), s('ghoul', 2)] },
-      { delay: 4.4, whenAliveAtMost: 2, gate: 'pincer_ns', spawns: [s('shieldbearer', 2), s('acolyte', 2)] }
+      { delay: 0.15, whenAliveAtMost: null, gate: 'pincer_ew', spawns: [s('knight', 1), s('bomber', 2), s('wraith', 2)] },
+      { delay: 3.6, whenAliveAtMost: 3, gate: 'pincer_ns', spawns: [s('shieldbearer', 2), s('chanter', 1), s('acolyte', 2), s('knight', 1)] }
     ]
   },
   {
@@ -526,9 +531,9 @@ const HANDCRAFTED_WAVES_1_TO_50 = Object.freeze([
     title: 'CINDER PROCESSION',
     milestone: 'standard',
     groups: [
-      { delay: 0.15, whenAliveAtMost: null, gate: 'north', spawns: [s('shieldbearer', 1), s('bomber', 2), s('acolyte', 1)] },
-      { delay: 4.0, whenAliveAtMost: 2, gate: 'corners', spawns: [s('ghoul', 4)] },
-      { delay: 7.8, whenAliveAtMost: 3, gate: 'south', spawns: [s('knight', 2), s('bomber', 1)] }
+      { delay: 0.15, whenAliveAtMost: null, gate: 'north', spawns: [s('shieldbearer', 2), s('bomber', 2), s('chanter', 1)] },
+      { delay: 4.2, whenAliveAtMost: 2, gate: 'corners', spawns: [s('wraith', 2), s('ghoul', 3)] },
+      { delay: 8.0, whenAliveAtMost: 3, gate: 'south', spawns: [s('knight', 2), s('acolyte', 1)] }
     ]
   },
   {
@@ -538,8 +543,8 @@ const HANDCRAFTED_WAVES_1_TO_50 = Object.freeze([
     spotlightUnlock: 'midboss_prior',
     spotlight: 'WARDEN · THE SANGUINE PRIOR',
     groups: [
-      { delay: 0.15, whenAliveAtMost: null, gate: 'boss', spawns: [s('midboss_prior', 1), s('acolyte', 2)] },
-      { delay: 4.6, whenAliveAtMost: 2, gate: 'pincer_ew', spawns: [s('shieldbearer', 1), s('ghoul', 2)] }
+      { delay: 0.15, whenAliveAtMost: null, gate: 'boss', spawns: [s('midboss_prior', 1), s('shieldbearer', 1), s('acolyte', 1)] },
+      { delay: 4.6, whenAliveAtMost: 2, gate: 'pincer_ew', spawns: [s('wraith', 2), s('chanter', 1), s('ghoul', 1)] }
     ]
   },
   {
@@ -547,10 +552,10 @@ const HANDCRAFTED_WAVES_1_TO_50 = Object.freeze([
     title: 'DEAD-EYE NAVE',
     milestone: 'standard',
     spotlightUnlock: 'crossbow',
-    spotlight: 'NEW FOE · PENITENT MARKSMAN',
+    spotlight: 'NEW FOE · PENITENT MARKSMAN (KITER)',
     groups: [
-      { delay: 0.15, whenAliveAtMost: null, gate: 'east', spawns: [s('crossbow', 2), s('shieldbearer', 1)] },
-      { delay: 4.3, whenAliveAtMost: 2, gate: 'west', spawns: [s('crossbow', 2), s('knight', 1), s('ghoul', 2)] }
+      { delay: 0.15, whenAliveAtMost: null, gate: 'east', spawns: [s('crossbow', 2), s('shieldbearer', 2)] },
+      { delay: 3.6, whenAliveAtMost: 3, gate: 'west', spawns: [s('crossbow', 2), s('chanter', 1), s('wraith', 2), s('knight', 1)] }
     ]
   },
   {
@@ -558,9 +563,9 @@ const HANDCRAFTED_WAVES_1_TO_50 = Object.freeze([
     title: 'PILLAR CROSSFIRE',
     milestone: 'standard',
     groups: [
-      { delay: 0.15, whenAliveAtMost: null, gate: 'pincer_ew', spawns: [s('crossbow', 2), s('bomber', 1), s('ghoul', 2)] },
-      { delay: 4.2, whenAliveAtMost: 2, gate: 'north', spawns: [s('shieldbearer', 2), s('crossbow', 1)] },
-      { delay: 8.0, whenAliveAtMost: 2, gate: 'south', spawns: [s('knight', 1), s('acolyte', 2)] }
+      { delay: 0.15, whenAliveAtMost: null, gate: 'pincer_ew', spawns: [s('crossbow', 2), s('bomber', 1), s('shieldbearer', 1), s('ghoul', 2)] },
+      { delay: 4.3, whenAliveAtMost: 2, gate: 'north', spawns: [s('chanter', 1), s('wraith', 2), s('crossbow', 1)] },
+      { delay: 8.0, whenAliveAtMost: 2, gate: 'south', spawns: [s('knight', 2), s('acolyte', 1)] }
     ]
   },
   {
@@ -568,19 +573,17 @@ const HANDCRAFTED_WAVES_1_TO_50 = Object.freeze([
     title: 'IRON SIGHTLINES',
     milestone: 'standard',
     groups: [
-      { delay: 0.15, whenAliveAtMost: null, gate: 'corners', spawns: [s('crossbow', 2), s('knight', 2)] },
-      { delay: 4.4, whenAliveAtMost: 2, gate: 'pincer_ns', spawns: [s('bomber', 2), s('shieldbearer', 1), s('ghoul', 2)] }
+      { delay: 0.15, whenAliveAtMost: null, gate: 'corners', spawns: [s('crossbow', 2), s('knight', 2), s('wraith', 2)] },
+      { delay: 3.6, whenAliveAtMost: 3, gate: 'pincer_ns', spawns: [s('shieldbearer', 2), s('chanter', 1), s('bomber', 2), s('crossbow', 1)] }
     ]
   },
   {
     wave: 19,
     title: 'VEIL OF SHADOWS',
     milestone: 'standard',
-    spotlightUnlock: 'wraith',
-    spotlight: 'NEW FOE · WRAITH STALKER',
     groups: [
-      { delay: 0.15, whenAliveAtMost: null, gate: 'corners', spawns: [s('wraith', 2), s('ghoul', 2)] },
-      { delay: 4.2, whenAliveAtMost: 2, gate: 'pincer_ew', spawns: [s('wraith', 2), s('crossbow', 2)] }
+      { delay: 0.15, whenAliveAtMost: null, gate: 'corners', spawns: [s('wraith', 3), s('shieldbearer', 2), s('chanter', 1)] },
+      { delay: 3.6, whenAliveAtMost: 3, gate: 'pincer_ew', spawns: [s('knight', 2), s('crossbow', 2), s('bomber', 1), s('wraith', 1)] }
     ]
   },
   {
@@ -591,7 +594,7 @@ const HANDCRAFTED_WAVES_1_TO_50 = Object.freeze([
     spotlight: 'SANCTUM BOSS · THE BLOOD ARCHON',
     groups: [
       { delay: 0.15, whenAliveAtMost: null, gate: 'boss', spawns: [s('boss_archon', 1)] },
-      { delay: 4.6, whenAliveAtMost: 2, gate: 'corners', spawns: [s('acolyte', 2), s('wraith', 1)] }
+      { delay: 4.6, whenAliveAtMost: 2, gate: 'corners', spawns: [s('shieldbearer', 1), s('wraith', 1), s('acolyte', 2), s('chanter', 1)] }
     ]
   },
 
@@ -657,8 +660,6 @@ const HANDCRAFTED_WAVES_1_TO_50 = Object.freeze([
     wave: 26,
     title: 'HYMN OF THE TETHER',
     milestone: 'standard',
-    spotlightUnlock: 'chanter',
-    spotlight: 'NEW FOE · BLOOD CHANTER',
     groups: [
       { delay: 0.15, whenAliveAtMost: null, gate: 'north', spawns: [s('chanter', 1), s('knight', 2)] },
       { delay: 4.3, whenAliveAtMost: 2, gate: 'south', spawns: [s('chanter', 1), s('flagellant', 2), s('ghoul', 2)] }
@@ -1788,6 +1789,39 @@ export function pickGateSpawnPosition(
   }
 
   return sanitizeSpawnCandidate(minX + 24, minY + 24, minX, maxX, minY, maxY, pillars);
+}
+
+export function summarizeWaveRoleMix(waveNumber, partySizeOrOpts = 1) {
+  const def = buildWaveDefinition(waveNumber, partySizeOrOpts);
+  const roles = {};
+  for (const r of ENEMY_ROLES) roles[r] = 0;
+  let wardens = 0;
+  let bosses = 0;
+  const archetypes = {};
+  for (const g of def.groups) {
+    for (const sp of g.spawns || []) {
+      const c = sp.count || 0;
+      if (c <= 0) continue;
+      archetypes[sp.type] = (archetypes[sp.type] || 0) + c;
+      if (sp.isMajorBoss) bosses += c;
+      else if (sp.isWarden) wardens += sp.type === 'midboss_sentinels' ? c * 2 : c;
+      else {
+        const r = getEnemyRole(sp.type);
+        if (r && roles[r] !== undefined) roles[r] += c;
+      }
+    }
+  }
+  return {
+    waveNumber: def.waveNumber,
+    title: def.title,
+    milestone: def.milestone,
+    arenaName: def.arenaName,
+    totalHostiles: def.totalHostiles,
+    roles,
+    wardens,
+    bosses,
+    archetypes
+  };
 }
 
 export function handleWaveClearTransition(ectx, nextWaveNumber) {

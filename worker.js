@@ -142,6 +142,9 @@ function sanitizeInboundPlayerState(incoming, slot, allowVitals = false) {
   const hurtFlash = clampFinite(incoming.hurtFlash, 0, 5);
   const iframes = clampFinite(incoming.iframes, 0, 10);
   const animTime = clampFinite(incoming.animTime, 0, 1e7);
+  const clientSimT = clampFinite(incoming.t, 0, 1e12);
+  const snapAck = clampFinite(incoming.sAck, 0, 1e9);
+  const forceSeq = clampFinite(incoming.fseq, 0, 1e9);
   if (shieldEndurance !== null) out.shieldEndurance = shieldEndurance;
   if (maxShieldEndurance !== null) out.maxShieldEndurance = maxShieldEndurance;
   if (shieldPowerWindow !== null) out.shieldPowerWindow = shieldPowerWindow;
@@ -150,6 +153,9 @@ function sanitizeInboundPlayerState(incoming, slot, allowVitals = false) {
   if (hurtFlash !== null) out.hurtFlash = hurtFlash;
   if (iframes !== null) out.iframes = iframes;
   if (animTime !== null) out.animTime = animTime;
+  if (clientSimT !== null) out.t = Math.round(clientSimT);
+  if (snapAck !== null) out.sAck = Math.trunc(snapAck);
+  if (forceSeq !== null) out.fseq = Math.trunc(forceSeq);
 
   if (allowVitals) {
     const hp = clampFinite(incoming.hp, 0, 9999);
@@ -198,6 +204,17 @@ function sanitizePeerActionPayload(msg, clientId, slot) {
   if (typeof msg.power === 'boolean') out.power = msg.power;
   if (typeof msg.empowered === 'boolean') out.empowered = msg.empowered;
   if (endurance !== null) out.endurance = endurance;
+  const seq = clampFinite(msg.seq, 0, 1e9);
+  const actionTs = clampFinite(msg.t, 0, 1e12);
+  const px = clampFinite(msg.px, 0, 1440);
+  const py = clampFinite(msg.py, 0, 920);
+  if (seq !== null) out.seq = Math.trunc(seq);
+  if (actionTs !== null) out.t = Math.round(actionTs);
+  if (px !== null) out.px = px;
+  if (py !== null) out.py = py;
+  if (typeof msg.cpid === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(msg.cpid)) {
+    out.cpid = msg.cpid;
+  }
   // Guest parry timing: [projectile netId, seconds to contact at press], sanitized.
   if (msg.action === 'shield_start' && Array.isArray(msg.leads)) {
     const leads = [];
@@ -1129,7 +1146,9 @@ export class SanctumLobbyRoom extends DurableObject {
       case 'world_snapshot': {
         if (this.phase !== 'playing' || clientId !== this.hostClientId) return;
         const snap = msg.snapshot && typeof msg.snapshot === 'object' ? msg.snapshot : null;
-        this.lastWorldSnapshot = snap;
+        if (snap && (!snap.delta || !this.lastWorldSnapshot)) {
+          this.lastWorldSnapshot = snap;
+        }
 
         if (snap) {
           if (typeof snap.waveIndex === 'number' && Number.isFinite(snap.waveIndex)) {

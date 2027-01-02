@@ -52,6 +52,11 @@ import {
   ENEMY_IDS,
   WARDEN_IDS,
   BOSS_IDS,
+  ENEMY_ROLES,
+  MELEE_ATTACK_TYPES,
+  getEnemyRole,
+  getMeleeAttackShape,
+  isEntityInMeleeAttackShape,
   ARCHETYPE_DEFS,
   PICKUP_DEFS,
   ARENA_POPUP_REGEX,
@@ -108,21 +113,29 @@ import {
   createWaveSeededRng,
   buildWaveDefinition,
   buildWaveForIndex,
+  summarizeWaveRoleMix,
   countWaveDefinitionHostiles,
   pickGateSpawnPosition,
   handleWaveClearTransition
 } from './waves.js';
 import {
   PLAYER_PALETTES,
+  INTERP_BUFFER_MS,
+  parseNetSimFromUrl,
   getPaletteForSlot,
   sanitizeCallsign,
   normalizeRoomCode,
   parseRoomCodeFromUrl,
   buildShareableRoomUrl,
+  resetPlayerPredictionState,
+  reconcileLocalPlayerPosition,
+  stepLocalPlayerReconciliation,
   serializeLocalPlayerState,
   applyRemotePeerState,
   interpolateRemotePeer,
   serializeWorldSnapshot,
+  encodeDeltaWorldSnapshot,
+  decodeDeltaWorldSnapshot,
   interpolateWorldEntities,
   CoopNetClient
 } from './net.js';
@@ -3793,6 +3806,16 @@ import {
     player.hurtFlash = 0;
 
     applyArenaLayoutForWave(ARENA, state.players, 1);
+    resetPlayerPredictionState(player);
+    for (let i = 0; i < state.players.length; i++) {
+      const pl = state.players[i];
+      if (!pl) continue;
+      resetPlayerPredictionState(pl);
+      pl._isHostPeerRef = Boolean(net.isHost && pl !== player);
+      if (Array.isArray(pl._peerSnapBuf)) pl._peerSnapBuf.length = 0;
+      pl._peerClockOffsetMs = NaN;
+      pl._peerRenderTimeMs = NaN;
+    }
     paintBaseArenaFloor(ARENA_LAYOUTS[0], 0);
     snapCameraToViewport(false);
   }
@@ -3972,6 +3995,7 @@ import {
     };
 
     target.type = type;
+    target.role = se?.rl || target.role || cfg.role || null;
     target.category = cfg.category;
     target.title = cfg.title;
     target.bossTitle = isBoss ? cfg.title : null;
@@ -4067,6 +4091,15 @@ import {
       target.pendingPhase = se.pendingPhase ?? 0;
       target.immuneFlashTimer = Math.max(target.immuneFlashTimer || 0, se.imf ?? 0);
       target.isBossMinion = Boolean(se.bm ?? target.isBossMinion);
+      target.isSummonedMinion = Boolean(se.sm ?? target.isSummonedMinion);
+      target.meleeAttackType = se.mat || '';
+      target.meleeComboStep = se.mcb || 0;
+      target.meleeComboTotal = se.mct || 0;
+      target.sweepDir = se.swd === -1 ? -1 : 1;
+      if (se.sbf > 0) target.shieldBlockFlash = Math.max(target.shieldBlockFlash || 0, se.sbf);
+      target.summonTargets = Array.isArray(se.smt)
+        ? se.smt.map((pt) => ({ x: pt.x, y: pt.y }))
+        : [];
       target.punishTimer = se.punishTimer ?? 0;
       target.spawnTimer = se.spawnTimer ?? 0;
       target.maxSpawnTimer = se.maxSpawnTimer ?? (isBoss ? 0.6 : 0.45);
@@ -4155,11 +4188,8 @@ import {
     }
   }
 
-  function reconcileWorldSnapshot(snap, forHostPromotion = false) {
+  function applySnapshotWaveMeta(snap, forHostPromotion = false) {
     if (!snap || typeof snap !== 'object') return;
-    const now = performance.now();
-
-    // 1. Wave, Arena Layout & Run Telemetry
     if (typeof snap.wavesCleared === 'number') {
       state.wavesCleared = Math.max(state.wavesCleared, Math.max(0, Math.trunc(snap.wavesCleared)));
       if (!hasActiveDebugParams() && state.wavesCleared > state.pbWavesCleared) {
@@ -4178,14 +4208,18 @@ import {
         state.runElapsedMs = lerp(state.runElapsedMs, snap.runElapsedMs, 0.25);
       }
     }
-    if (typeof snap.kills === 'number') state.kills = snap.kills;
+    if (typeof snap.kills === 'number') state.kills = Math.max(state.kills, snap.kills);
     if (typeof snap.waveClock === 'number') state.waveClock = snap.waveClock;
     if (typeof snap.waveClearDelay === 'number') state.waveClearDelay = snap.waveClearDelay;
     if (typeof snap.waveClearedAwarded === 'boolean') {
       state.waveClearedAwarded = snap.waveClearedAwarded;
     }
 
-    if (typeof snap.waveIndex === 'number' && snap.waveIndex !== state.waveIndex) {
+    const shouldUpdateWave =
+      typeof snap.waveIndex === 'number' &&
+      (forHostPromotion ? snap.waveIndex !== state.waveIndex : snap.waveIndex > state.waveIndex);
+
+    if (shouldUpdateWave) {
       const nextWaveIdx = Math.max(0, Math.trunc(snap.waveIndex));
       const waveNumber = nextWaveIdx + 1;
       state.waveIndex = nextWaveIdx;
@@ -4202,7 +4236,7 @@ import {
         spawned: Boolean(snap.pendingGroupsSpawned?.[gIdx])
       }));
       showWaveBannerForIndex(nextWaveIdx, state.currentWaveTitle);
-    } else {
+    } else if (typeof snap.waveIndex !== 'number' || snap.waveIndex === state.waveIndex) {
       if (snap.currentWaveTitle) state.currentWaveTitle = snap.currentWaveTitle;
       if (typeof snap.currentWaveIsBoss === 'boolean') {
         state.currentWaveIsBoss = snap.currentWaveIsBoss;
@@ -4219,109 +4253,214 @@ import {
       }
     }
     updateWaveHud();
+  }
 
-    // 2. Authoritative Player Vitals (including local player HP, downed, reviveProgress)
-    if (Array.isArray(snap.players)) {
-      for (const ps of snap.players) {
-        if (!ps) continue;
-        const pl = findPlayerBySlotOrClientId(ps.slot, ps.clientId);
-        if (!pl) continue;
-        if (ps.callsign) {
-          pl.callsign = ps.callsign;
-          pl.name = ps.callsign;
+  function applySnapshotPlayerVitalsAndReconcile(snap, forHostPromotion = false) {
+    if (!snap || !Array.isArray(snap.players)) return;
+    const now = performance.now();
+    for (const ps of snap.players) {
+      if (!ps) continue;
+      const pl = findPlayerBySlotOrClientId(ps.slot, ps.clientId);
+      if (!pl) continue;
+      if (ps.callsign) {
+        pl.callsign = ps.callsign;
+        pl.name = ps.callsign;
+      }
+      if (pl === player) {
+        if (typeof ps.maxHp === 'number' && ps.maxHp > 0) player.maxHp = ps.maxHp;
+        if (typeof ps.hp === 'number') {
+          if (ps.hp < player.hp && !player.downed) {
+            player.hurtFlash = Math.max(player.hurtFlash || 0, 0.16);
+          }
+          player.hp = ps.hp;
         }
-        if (pl === player) {
-          if (typeof ps.maxHp === 'number' && ps.maxHp > 0) player.maxHp = ps.maxHp;
-          if (typeof ps.hp === 'number') {
-            if (ps.hp < player.hp && !player.downed) {
-              player.hurtFlash = Math.max(player.hurtFlash || 0, 0.16);
-            }
-            player.hp = ps.hp;
+        const recentlyRevived = now - (player._revivedAt || 0) < 480;
+        if (typeof ps.downed === 'boolean') {
+          if (ps.downed && !player.downed && !recentlyRevived) {
+            player.downed = true;
+            player.hp = 0;
+            player.shieldActive = false;
+            player.attackState = 'none';
+            player.dashTimer = 0;
+          } else if (!ps.downed && player.downed) {
+            player.downed = false;
+            if (net.active || state.players.length > 1) state.youTagTimer = 2.2;
           }
-          const recentlyRevived = now - (player._revivedAt || 0) < 480;
-          if (typeof ps.downed === 'boolean') {
-            if (ps.downed && !player.downed && !recentlyRevived) {
-              player.downed = true;
-              player.hp = 0;
-              player.shieldActive = false;
-              player.attackState = 'none';
-              player.dashTimer = 0;
-            } else if (!ps.downed && player.downed) {
-              player.downed = false;
-      if (net.active || state.players.length > 1) state.youTagTimer = 2.2;
-            }
-          }
-          if (typeof ps.reviveProgress === 'number' && !(recentlyRevived && ps.downed)) {
-            if (ps.reviveProgress > (player.reviveProgress || 0) + 0.04) sfx.reviveRingTick(ps.reviveProgress);
-            player.reviveProgress = ps.reviveProgress;
-          }
-          if (typeof ps.reviveRescuers === 'number' && !(recentlyRevived && ps.downed)) {
-            player.reviveRescuers = ps.reviveRescuers;
-          }
-          if (
-            typeof ps.empowered === 'boolean' &&
-            now - (player._localEmpowerChangeAt || 0) > 240
-          ) {
-            player.empowered = ps.empowered;
-          }
-          if (typeof ps.slt === 'number' && ps.slt > 0) {
-            player.slowTimer = ps.slt;
-            player.slowMult = typeof ps.slm === 'number' ? ps.slm : STATUS_EFFECT_CONFIG.slow.speedMult;
-            player.slowMaxTimer = typeof ps.slx === 'number' ? ps.slx : Math.max(player.slowMaxTimer || 0, ps.slt);
-          } else {
-            player.slowTimer = 0;
-            player.slowMaxTimer = 0;
-            player.slowMult = 1.0;
-          }
-          if (typeof ps.pst === 'number' && ps.pst > 0) {
-            player.poisonTimer = ps.pst;
-            player.poisonMaxTimer = typeof ps.psx === 'number' ? ps.psx : Math.max(player.poisonMaxTimer || 0, ps.pst);
-          } else {
-            player.poisonTimer = 0;
-            player.poisonMaxTimer = 0;
-          }
+        }
+        const rProg = typeof ps.reviveProgress === 'number' ? ps.reviveProgress : 0;
+        if (!(recentlyRevived && ps.downed)) {
+          if (rProg > (player.reviveProgress || 0) + 0.04) sfx.reviveRingTick(rProg);
+          player.reviveProgress = rProg;
+          player.reviveRescuers = typeof ps.reviveRescuers === 'number' ? ps.reviveRescuers : 0;
+        }
+        if (now - (player._localEmpowerChangeAt || 0) > 240) {
+          player.empowered = Boolean(ps.empowered);
+        }
+        if (typeof ps.slt === 'number' && ps.slt > 0) {
+          player.slowTimer = ps.slt;
+          player.slowMult = typeof ps.slm === 'number' ? ps.slm : STATUS_EFFECT_CONFIG.slow.speedMult;
+          player.slowMaxTimer = typeof ps.slx === 'number' ? ps.slx : Math.max(player.slowMaxTimer || 0, ps.slt);
         } else {
-          if (typeof ps.maxHp === 'number' && ps.maxHp > 0) pl.maxHp = ps.maxHp;
-          if (typeof ps.hp === 'number') {
-            if (ps.hp < pl.hp) pl.hurtFlash = Math.max(pl.hurtFlash || 0, 0.18);
-            pl.hp = ps.hp;
-          }
-          const peerRecentlyRevived = now - (pl._revivedAt || 0) < 480;
-          if (typeof ps.downed === 'boolean' && !(peerRecentlyRevived && ps.downed)) pl.downed = ps.downed;
-          if (typeof ps.reviveProgress === 'number' && !(peerRecentlyRevived && ps.downed)) pl.reviveProgress = ps.reviveProgress;
-          if (typeof ps.reviveRescuers === 'number' && !(peerRecentlyRevived && ps.downed)) pl.reviveRescuers = ps.reviveRescuers;
-          if (typeof ps.empowered === 'boolean') pl.empowered = ps.empowered;
-          if (typeof ps.inMenu === 'boolean') pl.inMenu = ps.inMenu;
-          if (typeof ps.slt === 'number' && ps.slt > 0) {
-            pl.slowTimer = ps.slt;
-            pl.slowMult = typeof ps.slm === 'number' ? ps.slm : STATUS_EFFECT_CONFIG.slow.speedMult;
-            pl.slowMaxTimer = typeof ps.slx === 'number' ? ps.slx : Math.max(pl.slowMaxTimer || 0, ps.slt);
-          } else {
-            pl.slowTimer = 0;
-            pl.slowMaxTimer = 0;
-            pl.slowMult = 1.0;
-          }
-          if (typeof ps.pst === 'number' && ps.pst > 0) {
-            pl.poisonTimer = ps.pst;
-            pl.poisonMaxTimer = typeof ps.psx === 'number' ? ps.psx : Math.max(pl.poisonMaxTimer || 0, ps.pst);
-          } else {
-            pl.poisonTimer = 0;
-            pl.poisonMaxTimer = 0;
-          }
-          if (!pl._netLastUpdate || now - pl._netLastUpdate > 140) {
-            if (typeof ps.x === 'number' && typeof ps.y === 'number') {
-              pl._netTargetX = ps.x;
-              pl._netTargetY = ps.y;
-              if (!pl._netInitialized || Math.hypot(ps.x - pl.x, ps.y - pl.y) > 220) {
-                pl.x = ps.x;
-                pl.y = ps.y;
-                pl._netInitialized = true;
-              }
-            }
+          player.slowTimer = 0;
+          player.slowMaxTimer = 0;
+          player.slowMult = 1.0;
+        }
+        if (typeof ps.pst === 'number' && ps.pst > 0) {
+          player.poisonTimer = ps.pst;
+          player.poisonMaxTimer = typeof ps.psx === 'number' ? ps.psx : Math.max(player.poisonMaxTimer || 0, ps.pst);
+        } else {
+          player.poisonTimer = 0;
+          player.poisonMaxTimer = 0;
+        }
+
+        // Smooth client-side prediction reconciliation against Host ackSeq state
+        if (!forHostPromotion && net.active && !net.isHost && (typeof snap.waveIndex !== 'number' || snap.waveIndex >= state.waveIndex)) {
+          reconcileLocalPlayerPosition(player, ps, {
+            pingMs: net.pingMs,
+            arena: ARENA,
+            resolveBounds: resolveArenaBoundsAndPillarsModule,
+            stats: net.stats
+          });
+        }
+      } else {
+        if (typeof ps.maxHp === 'number' && ps.maxHp > 0) pl.maxHp = ps.maxHp;
+        if (typeof ps.hp === 'number') {
+          if (ps.hp < pl.hp) pl.hurtFlash = Math.max(pl.hurtFlash || 0, 0.18);
+          pl.hp = ps.hp;
+        }
+        const peerRecentlyRevived = now - (pl._revivedAt || 0) < 480;
+        if (typeof ps.downed === 'boolean' && !(peerRecentlyRevived && ps.downed)) pl.downed = ps.downed;
+        if (!(peerRecentlyRevived && ps.downed)) {
+          pl.reviveProgress = typeof ps.reviveProgress === 'number' ? ps.reviveProgress : 0;
+          pl.reviveRescuers = typeof ps.reviveRescuers === 'number' ? ps.reviveRescuers : 0;
+        }
+        pl.empowered = Boolean(ps.empowered);
+        pl.inMenu = Boolean(ps.inMenu);
+        if (typeof ps.slt === 'number' && ps.slt > 0) {
+          pl.slowTimer = ps.slt;
+          pl.slowMult = typeof ps.slm === 'number' ? ps.slm : STATUS_EFFECT_CONFIG.slow.speedMult;
+          pl.slowMaxTimer = typeof ps.slx === 'number' ? ps.slx : Math.max(pl.slowMaxTimer || 0, ps.slt);
+        } else {
+          pl.slowTimer = 0;
+          pl.slowMaxTimer = 0;
+          pl.slowMult = 1.0;
+        }
+        if (typeof ps.pst === 'number' && ps.pst > 0) {
+          pl.poisonTimer = ps.pst;
+          pl.poisonMaxTimer = typeof ps.psx === 'number' ? ps.psx : Math.max(pl.poisonMaxTimer || 0, ps.pst);
+        } else {
+          pl.poisonTimer = 0;
+          pl.poisonMaxTimer = 0;
+        }
+        const hasFreshPeerBuf =
+          Array.isArray(pl._peerSnapBuf) &&
+          pl._peerSnapBuf.length > 0 &&
+          now - (pl._netLastUpdate || 0) <= 220;
+        if (!hasFreshPeerBuf && typeof ps.x === 'number' && typeof ps.y === 'number') {
+          pl._netTargetX = ps.x;
+          pl._netTargetY = ps.y;
+          if (!pl._netInitialized || Math.hypot(ps.x - pl.x, ps.y - pl.y) > 220) {
+            pl.x = ps.x;
+            pl.y = ps.y;
+            pl._netInitialized = true;
           }
         }
       }
     }
+  }
+
+  function syncAuxiliaryWorldCollections(snap, collectedPickupDeadlines = null) {
+    if (Array.isArray(snap.spawnRifts)) {
+      state.spawnRifts = snap.spawnRifts.map((r) => ({
+        x: r.x,
+        y: r.y,
+        timer: r.timer ?? 0.4,
+        maxTimer: r.maxTimer || 0.4,
+        spawnSpec: r.spawnSpec
+      }));
+    }
+    if (Array.isArray(snap.pickups)) {
+      const prevPickups = new Map();
+      for (const p of state.pickups) {
+        if (p && p.id) prevPickups.set(p.id, p);
+      }
+      const nextPickups = [];
+      for (let i = 0; i < snap.pickups.length; i++) {
+        const pk = snap.pickups[i];
+        if (!pk || !pk.id) continue;
+        if (collectedPickupDeadlines && collectedPickupDeadlines.has(pk.id)) continue;
+        const def = PICKUP_DEFS[pk.itemId];
+        if (!def) continue;
+        const prev = prevPickups.get(pk.id);
+        nextPickups.push({
+          id: pk.id,
+          itemId: def.id,
+          def,
+          x: pk.x,
+          y: pk.y,
+          vx: 0,
+          vy: 0,
+          z: typeof pk.z === 'number' ? pk.z : (prev ? prev.z || 0 : 0),
+          vz: 0,
+          life: Infinity,
+          maxLife: Infinity,
+          persistent: true,
+          grace: pk.grace ?? 0,
+          collected: false,
+          bobSeed: prev ? prev.bobSeed : rand(0, TAU),
+          _claimedByMe: prev ? Boolean(prev._claimedByMe) : false,
+          ownerSlot: null,
+          ownerId: null,
+          ownerColor: null
+        });
+      }
+      state.pickups = nextPickups;
+    }
+    if (Array.isArray(snap.hazardZones)) {
+      state.hazardZones = snap.hazardZones.map((hz) => ({
+        x: hz.x,
+        y: hz.y,
+        r: hz.r,
+        life: hz.life || 0,
+        maxLife: hz.maxLife || 2,
+        damage: hz.damage || 10,
+        tickTimer: 0.35
+      }));
+    }
+    if (Array.isArray(snap.enemyArenaEffects)) {
+      state.enemyArenaEffects = snap.enemyArenaEffects.map((ef) => ({
+        ...ef,
+        hitTargets: new Set()
+      }));
+    }
+    if (Array.isArray(snap.miasmaWaves)) {
+      state.miasmaWaves = snap.miasmaWaves.map((mw) => ({
+        ...mw,
+        hitTargets: new Set()
+      }));
+    }
+  }
+
+  const guestWorldBufferHooks = {
+    arena: ARENA,
+    hydrateEnemy: hydrateEnemyForSimulation,
+    resolveEnemyLinks: resolveEnemyRelationalLinks,
+    onApplyWaveMeta(activeSnap) {
+      applySnapshotWaveMeta(activeSnap, false);
+    },
+    onSyncBossHud(enemies) {
+      const hasLivingBoss = enemies.some((e) => e && !e.dead && e.isBoss);
+      if (ui.bossHud) ui.bossHud.classList.toggle('hidden', !hasLivingBoss);
+    },
+    syncAuxiliaryCollections: syncAuxiliaryWorldCollections
+  };
+
+  function reconcileWorldSnapshot(snap, forHostPromotion = false) {
+    if (!snap || typeof snap !== 'object') return;
+    const now = performance.now();
+
+    applySnapshotWaveMeta(snap, forHostPromotion);
+    applySnapshotPlayerVitalsAndReconcile(snap, forHostPromotion);
 
     // 3. Enemies & Chanter/Prior Blood Tethers
     if (Array.isArray(snap.enemies)) {
@@ -4360,71 +4499,33 @@ import {
       }
     }
 
-    // 4. Spawn Rifts
-    if (Array.isArray(snap.spawnRifts)) {
-      state.spawnRifts = snap.spawnRifts.map((r) => ({
-        x: r.x,
-        y: r.y,
-        timer: r.timer ?? 0.4,
-        maxTimer: r.maxTimer || 0.4,
-        spawnSpec: r.spawnSpec
-      }));
-    }
+    // 4-5 & 8. Spawn Rifts, Pickups, Hazard Zones, Arena Effects & Miasma Waves
+    syncAuxiliaryWorldCollections(snap, null);
 
-    // 5. Battlefield Sustain Pickups (preserving bobSeed & local claim flag)
-    if (Array.isArray(snap.pickups)) {
-      const prevPickups = new Map();
-      for (const p of state.pickups) {
-        if (p && p.id) prevPickups.set(p.id, p);
-      }
-      const nextPickups = [];
-      for (let i = 0; i < snap.pickups.length; i++) {
-        const pk = snap.pickups[i];
-        if (!pk || !pk.id) continue;
-        const def = PICKUP_DEFS[pk.itemId];
-        if (!def) continue;
-        const prev = prevPickups.get(pk.id);
-        nextPickups.push({
-          id: pk.id,
-          itemId: def.id,
-          def,
-          x: pk.x,
-          y: pk.y,
-          vx: 0,
-          vy: 0,
-          z: typeof pk.z === 'number' ? pk.z : (prev ? prev.z || 0 : 0),
-          vz: 0,
-          life: Infinity,
-          maxLife: Infinity,
-          persistent: true,
-          grace: pk.grace ?? 0,
-          collected: false,
-          bobSeed: prev ? prev.bobSeed : rand(0, TAU),
-          _claimedByMe: prev ? Boolean(prev._claimedByMe) : false,
-          ownerSlot: null,
-          ownerId: null,
-          ownerColor: null
-        });
-      }
-      state.pickups = nextPickups;
-    }
-
-    // 6. Projectiles by netId (preserving very fresh local Parry Wave previews)
+    // 6. Projectiles by netId (preserving Guest-predicted own projectiles)
     if (Array.isArray(snap.projectiles)) {
       const prevProj = new Map();
-      const freshLocalPreviews = [];
+      const localPredicted = [];
       for (const p of state.projectiles) {
         if (!p || p.dead) continue;
-        if (p.netId) prevProj.set(p.netId, p);
-        if (p._localPreviewBornAt && now - p._localPreviewBornAt < 110) {
-          freshLocalPreviews.push(p);
+        if (p._localPredicted && !forHostPromotion) {
+          localPredicted.push(p);
+        } else if (p.netId) {
+          prevProj.set(p.netId, p);
         }
       }
+      const activeClientIds = new Set(localPredicted.map((lp) => lp.clientProjId).filter(Boolean));
       const nextProj = [];
-      let hostHasFriendlyWave = false;
       for (const sp of snap.projectiles) {
         if (!sp) continue;
-        if (sp.kind === 'crimson_wave' && sp.friendly) hostHasFriendlyWave = true;
+        if (!forHostPromotion && sp.cid && activeClientIds.has(sp.cid)) {
+          const match = localPredicted.find((lp) => lp.clientProjId === sp.cid);
+          if (match) {
+            match._hostConfirmed = true;
+            match.netId = sp.netId;
+          }
+          continue;
+        }
         const cur = (sp.netId && prevProj.get(sp.netId)) || {
           netId: sp.netId,
           x: sp.x,
@@ -4441,6 +4542,7 @@ import {
           cur.x = sp.x;
           cur.y = sp.y;
         }
+        if (sp.cid) cur.clientProjId = sp.cid;
         cur.kind = sp.kind || 'orb';
         cur.subKind = sp.subKind || '';
         cur.friendly = Boolean(sp.friendly);
@@ -4486,10 +4588,8 @@ import {
         if (!(cur.hitIds instanceof Set)) cur.hitIds = new Set();
         nextProj.push(cur);
       }
-      if (!hostHasFriendlyWave && !forHostPromotion) {
-        for (const lp of freshLocalPreviews) {
-          if (!nextProj.includes(lp)) nextProj.push(lp);
-        }
+      for (const lp of localPredicted) {
+        if (!nextProj.includes(lp)) nextProj.push(lp);
       }
       state.projectiles = nextProj;
     }
@@ -4534,31 +4634,17 @@ import {
         })
         .filter(Boolean);
     }
+  }
 
-    // 8. Hazard Zones, Arena Effects & Miasma Waves
-    if (Array.isArray(snap.hazardZones)) {
-      state.hazardZones = snap.hazardZones.map((hz) => ({
-        x: hz.x,
-        y: hz.y,
-        r: hz.r,
-        life: hz.life || 0,
-        maxLife: hz.maxLife || 2,
-        damage: hz.damage || 10,
-        tickTimer: 0.35
-      }));
+  function resolveHostConfirmedProjectileOrigin(peer, msg, ang) {
+    const defX = (Number.isFinite(msg.x) ? msg.x : peer.x) + Math.cos(ang) * 24;
+    const defY = (Number.isFinite(msg.y) ? msg.y : peer.y) + Math.sin(ang) * 24;
+    const candX = Number.isFinite(msg.px) ? msg.px : defX;
+    const candY = Number.isFinite(msg.py) ? msg.py : defY;
+    if (Math.hypot(candX - peer.x, candY - peer.y) <= 180) {
+      return { originX: candX, originY: candY };
     }
-    if (Array.isArray(snap.enemyArenaEffects)) {
-      state.enemyArenaEffects = snap.enemyArenaEffects.map((ef) => ({
-        ...ef,
-        hitTargets: new Set()
-      }));
-    }
-    if (Array.isArray(snap.miasmaWaves)) {
-      state.miasmaWaves = snap.miasmaWaves.map((mw) => ({
-        ...mw,
-        hitTargets: new Set()
-      }));
-    }
+    return { originX: peer.x + Math.cos(ang) * 24, originY: peer.y + Math.sin(ang) * 24 };
   }
 
   function handleInboundPeerAction(msg) {
@@ -4569,10 +4655,16 @@ import {
     if (Number.isFinite(msg.x) && Number.isFinite(msg.y)) {
       peer._netTargetX = msg.x;
       peer._netTargetY = msg.y;
-      if (!peer._netInitialized || Math.hypot(msg.x - peer.x, msg.y - peer.y) > 96) {
+      if (!peer._netInitialized || Math.hypot(msg.x - peer.x, msg.y - peer.y) > 240) {
         peer.x = msg.x;
         peer.y = msg.y;
         peer._netInitialized = true;
+      }
+      if (net.isHost && !peer.downed && (peer.hp ?? 100) > 0 && !(peer._ackSeq > 0)) {
+        const probe = { x: msg.x, y: msg.y, radius: peer.radius || 14 };
+        resolveArenaBoundsAndPillarsModule(probe, ARENA);
+        peer._ackX = probe.x;
+        peer._ackY = probe.y;
       }
     }
 
@@ -4656,10 +4748,12 @@ import {
         if (Math.abs(Math.cos(ang)) > 0.01) {
           peer.facing = Math.cos(ang) >= 0 ? 1 : -1;
         }
-        sfx.slash(stageNum, msg.empowered ? 1.12 : 1.0, peer.slashFlip < 0);
-        spawnPlayerComboCrescents(peer, ang, stageCfg, Boolean(msg.empowered));
-        if (msg.empowered && net.isHost) {
-          fireParryWave(ang, peer);
+        const isEmpSlash = Boolean(peer.empowered || msg.empowered);
+        sfx.slash(stageNum, isEmpSlash ? 1.12 : 1.0, peer.slashFlip < 0);
+        spawnPlayerComboCrescents(peer, ang, stageCfg, isEmpSlash);
+        if ((peer.empowered || msg.empowered) && net.isHost) {
+          const orig = resolveHostConfirmedProjectileOrigin(peer, msg, ang);
+          fireParryWave(ang, peer, { cpid: msg.cpid, ...orig });
         }
         break;
       }
@@ -4667,6 +4761,7 @@ import {
       case 'dash_strike': {
         const ang = Number(msg.angle) || 0;
         const dsCfg = PLAYER_BLADE.dashStrike;
+        const isEmpDs = Boolean(peer.empowered || msg.empowered);
         peer.shieldActive = false;
         peer.dashTimer = 0;
         peer.iaijutsuReady = false;
@@ -4684,13 +4779,14 @@ import {
         sfx.dashStrike();
         spawnIaijutsuTrail(peer, peer.x, peer.y, peer.x, peer.y, ang, {
           kind: 'dash_strike',
-          cyan: Boolean(msg.empowered),
+          cyan: isEmpDs,
           liveFollow: true,
           life: 0.20
         });
         spawnAfterImage(peer);
-        if (msg.empowered && net.isHost) {
-          fireParryWave(ang, peer);
+        if ((peer.empowered || msg.empowered) && net.isHost) {
+          const orig = resolveHostConfirmedProjectileOrigin(peer, msg, ang);
+          fireParryWave(ang, peer, { cpid: msg.cpid, ...orig });
         }
         break;
       }
@@ -4750,17 +4846,19 @@ import {
         if (Math.abs(Math.cos(ang)) > 0.01) {
           peer.facing = Math.cos(ang) >= 0 ? 1 : -1;
         }
+        const isEmpIai = Boolean(peer.empowered || msg.empowered);
         sfx.iaijutsuSlash(ratio);
         spawnIaijutsuTrail(peer, x0, y0, peer.x, peer.y, ang, {
           kind: 'iaijutsu',
-          cyan: Boolean(msg.empowered),
+          cyan: isEmpIai,
           ratio,
           liveFollow: true,
           life: lerp(0.20, 0.28, ratio)
         });
         spawnAfterImage(peer);
-        if (msg.empowered && net.isHost) {
-          fireParryWave(ang, peer);
+        if ((peer.empowered || msg.empowered) && net.isHost) {
+          const orig = resolveHostConfirmedProjectileOrigin(peer, msg, ang);
+          fireParryWave(ang, peer, { cpid: msg.cpid, ...orig });
         }
         break;
       }
@@ -5110,6 +5208,7 @@ import {
       case 'pickup_collected': {
         const target = findPlayerBySlotOrClientId(msg.targetSlot, msg.targetClientId);
         if (msg.pickupId) {
+          net.worldSnapBuffer.markPickupCollected(msg.pickupId, 600);
           state.pickups = state.pickups.filter((p) => p && p.id !== msg.pickupId);
         }
         if (target) {
@@ -5189,6 +5288,7 @@ import {
           );
         }
         if (msg.killed) {
+          if (msg.enemyId) net.worldSnapBuffer.markEnemyKilled(msg.enemyId, 600);
           if (enemy) enemy.dead = true;
           stampPixelBlood(x, y, msg.isBoss ? 10 : 4);
           spawnPixels(x, y - 8, msg.isBoss ? 20 : 9, '#e02443', msg.isBoss ? 235 : 165);
@@ -5238,9 +5338,12 @@ import {
             if (typeof ps.x === 'number' && typeof ps.y === 'number') {
               pl.x = ps.x;
               pl.y = ps.y;
-              if (pl !== player) {
+              if (pl === player) {
+                resetPlayerPredictionState(player);
+              } else {
                 pl._netTargetX = ps.x;
                 pl._netTargetY = ps.y;
+                if (Array.isArray(pl._peerSnapBuf)) pl._peerSnapBuf.length = 0;
               }
             }
           }
@@ -5253,6 +5356,7 @@ import {
 
         if (typeof msg.nextWaveIndex === 'number' && msg.nextWaveIndex !== state.waveIndex) {
           const nextIdx = Math.max(0, Math.trunc(msg.nextWaveIndex));
+          net.worldSnapBuffer.flushBeforeWave(nextIdx);
           const nextWaveNum = nextIdx + 1;
           state.waveIndex = nextIdx;
           const arenaRes = applyArenaLayoutForWave(ARENA, state.players, nextWaveNum, state.pickups);
@@ -5435,6 +5539,16 @@ import {
     input.dashQueued = 0;
 
     applyArenaLayoutForWave(ARENA, state.players, 1);
+    resetPlayerPredictionState(player);
+    for (let i = 0; i < state.players.length; i++) {
+      const pl = state.players[i];
+      if (!pl) continue;
+      resetPlayerPredictionState(pl);
+      pl._isHostPeerRef = Boolean(net.isHost && pl !== player);
+      if (Array.isArray(pl._peerSnapBuf)) pl._peerSnapBuf.length = 0;
+      pl._peerClockOffsetMs = NaN;
+      pl._peerRenderTimeMs = NaN;
+    }
     paintBaseArenaFloor(ARENA_LAYOUTS[0], 0);
     resize();
     snapCameraToViewport(true);
@@ -5655,7 +5769,13 @@ import {
       onPeerState(msg) {
         const peer = findPlayerBySlotOrClientId(msg?.slot, msg?.clientId);
         if (peer && peer !== player) {
-          applyRemotePeerState(peer, msg.state, false);
+          peer._isHostPeerRef = Boolean(net.isHost);
+          applyRemotePeerState(peer, msg.state, false, {
+            seq: msg?.seq,
+            isHost: net.isHost,
+            arena: ARENA,
+            resolveBounds: resolveArenaBoundsAndPillarsModule
+          });
         }
       },
       onPeerAction(msg) {
@@ -5663,7 +5783,10 @@ import {
       },
       onWorldSnapshot(msg) {
         if (!net.isHost && state.mode === 'playing' && msg?.snapshot) {
-          reconcileWorldSnapshot(msg.snapshot, false);
+          applySnapshotPlayerVitalsAndReconcile(msg.snapshot, false);
+          if (net.worldSnapBuffer.entries.length <= 1) {
+            reconcileWorldSnapshot(msg.snapshot, false);
+          }
         }
       },
       onCombatEvent(msg) {
@@ -6558,6 +6681,16 @@ import {
     state._bossDropWaveLedger = null;
 
     applyArenaLayoutForWave(ARENA, state.players, 1);
+    resetPlayerPredictionState(player);
+    for (let i = 0; i < state.players.length; i++) {
+      const pl = state.players[i];
+      if (!pl) continue;
+      resetPlayerPredictionState(pl);
+      pl._isHostPeerRef = Boolean(net.isHost && pl !== player);
+      if (Array.isArray(pl._peerSnapBuf)) pl._peerSnapBuf.length = 0;
+      pl._peerClockOffsetMs = NaN;
+      pl._peerRenderTimeMs = NaN;
+    }
     paintBaseArenaFloor(ARENA_LAYOUTS[0], 0);
 
     input.slashQueued = 0;
@@ -7368,13 +7501,9 @@ import {
   // at least the credit allowance, capped at 200ms. The outcome is decided once, at the end.
   function parryPendingHold(pl) {
     if (!net.active || !net.isHost || !pl || pl === player) return 0;
-    // A guest reacts to a view that is one-way late and its press takes another one-way
-    // trip back, so the press can arrive up to ~RTT after host contact. Hold that long.
-    // Measured: roster pingMs tracks the one-way delay, so RTT ~= 2 * pingMs.
-    // The guest reports what it saw only once the shot reaches contact on its screen, which is
-    // after the press (up to 6 frames) and after its own display delay, so the hold is at least
-    // 220ms (0ms-lag observations arrived ~83ms after host contact; 120ms lag needs ~RTT + delay).
-    return Math.min(0.45, Math.max(4 * parryPeerHalfRtt(pl) + 0.05, 0.22, parryLagAllowance(pl)));
+    // Account for Guest ~100ms entity interpolation buffer + 40ms snapshot cadence + RTT + jitter
+    // so parry_obs always arrives within the authoritative hold window (resolving immediately on arrival).
+    return Math.min(0.55, Math.max(4 * parryPeerHalfRtt(pl) + 0.18, 0.38, parryLagAllowance(pl)));
   }
 
   // allowance = credited RTT/2 (capped). halfRtt = estimated one-way delay.
@@ -8419,18 +8548,58 @@ import {
     const bodyContact = dToPl <= pl.bulletRadius + pRad * 0.82;
     if (!bubbleContact && !bodyContact) return false;
 
-    // 1. Perfect parry: only while the timed window from the press is open.
-    const lateForThisPress = p._noParryFor instanceof Set && p._noParryFor.has(pl);
-    if (canDeflectShot && parryWindowOpen(pl) && !lateForThisPress) {
-      reflectProjectileFromParry(p, pl);
+    const isRemoteGuest = Boolean(net.active && net.isHost && pl !== player);
+    if (isRemoteGuest && canDeflectShot) {
+      // For buffered Guests, parry_obs (0..6 rendered frames before bodyContact on Guest's screen)
+      // is the sole parry authority so the ~100ms snapshot buffer never shifts the -6..0 window.
+      if (!bodyContact) {
+        p._guestBubbleMet = pl;
+        return false;
+      }
+      projectileNetId(p);
+      const obsVal = pl.parryObs && p.netId ? pl.parryObs.get(p.netId) : undefined;
+      if (typeof obsVal === 'number') {
+        if (
+          obsVal >= 0 &&
+          obsVal <= 6 &&
+          !pl.downed &&
+          pl.hp > 0 &&
+          (pl.shieldLockoutTimer || 0) <= 0
+        ) {
+          reflectProjectileFromParry(p, pl);
+        } else {
+          commitProjectileHit(
+            p,
+            pl,
+            Boolean((bubbleContact || p._guestBubbleMet === pl) && pl.shieldActive)
+          );
+        }
+        return true;
+      }
+      const hold = parryPendingHold(pl);
+      if (hold > 0 && (pl.parryRecovery || 0) <= 0) {
+        p._pendingHit = {
+          pl,
+          t: state.time,
+          until: state.time + hold,
+          viaBubble: Boolean(bubbleContact || p._guestBubbleMet === pl),
+          hitX: p.x,
+          hitY: p.y
+        };
+        return true;
+      }
+      commitProjectileHit(
+        p,
+        pl,
+        Boolean((bubbleContact || p._guestBubbleMet === pl) && pl.shieldActive)
+      );
       return true;
     }
 
-    // Co-op guest latency: hold the outcome briefly so a parry pressed in time on the
-    // guest (arriving up to RTT/2 later, capped) can still win. Never both outcomes.
-    const hold = net.active && net.isHost && pl !== player ? parryPendingHold(pl) : 0;
-    if (hold > 0 && canDeflectShot && (pl.parryRecovery || 0) <= 0) {
-      p._pendingHit = { pl, t: state.time, until: state.time + hold, viaBubble: bubbleContact };
+    // 1. Perfect parry (local Host / solo): only while the timed window from the press is open.
+    const lateForThisPress = p._noParryFor instanceof Set && p._noParryFor.has(pl);
+    if (canDeflectShot && parryWindowOpen(pl) && !lateForThisPress) {
+      reflectProjectileFromParry(p, pl);
       return true;
     }
 
@@ -8465,6 +8634,7 @@ import {
   function guestObserveFrame(frame, seeding = false) {
     const pr = guestParryPress;
     if (!pr || !Array.isArray(state.projectiles)) return;
+    if (!seeding && !player.shieldActive) { guestParryPress = null; return; }
     if (frame - pr.frame > GUEST_OBS_KEEP_FRAMES) { guestParryPress = null; return; }
     const seen = new Set();
     for (const p of state.projectiles) {
@@ -8511,8 +8681,21 @@ import {
       const ph = p && p._pendingHit;
       if (!ph || ph.pl !== peer || p.dead || p.friendly || p.netId !== id) continue;
       if (state.time >= ph.until) continue; // arrived after the hold: ignore
-      if (value >= 0 && value <= 6 && peer.shieldActive && isProjectileParryable(p)) {
+      if (
+        value >= 0 &&
+        value <= 6 &&
+        !peer.downed &&
+        peer.hp > 0 &&
+        (peer.shieldLockoutTimer || 0) <= 0 &&
+        isProjectileParryable(p)
+      ) {
+        if (Number.isFinite(ph.hitX) && Number.isFinite(ph.hitY)) {
+          p.x = ph.hitX;
+          p.y = ph.hitY;
+        }
         reflectProjectileFromParry(p, peer);
+      } else {
+        commitProjectileHit(p, peer, Boolean(ph.viaBubble && peer.shieldActive));
       }
     }
   }
@@ -8553,7 +8736,14 @@ import {
     // before contact on its own screen. Otherwise guard / guard break / hit as usual.
     if (net.active && net.isHost && pl && pl !== player) {
       const v = pl.parryObs && p && p.netId ? pl.parryObs.get(p.netId) : undefined;
-      return typeof v === 'number' && v >= 0 && v <= 6 && Boolean(pl.shieldActive);
+      return (
+        typeof v === 'number' &&
+        v >= 0 &&
+        v <= 6 &&
+        !pl.downed &&
+        pl.hp > 0 &&
+        (pl.shieldLockoutTimer || 0) <= 0
+      );
     }
     if (guestLeadKnown(p, pl)) return pl.shieldActive && guestLeadInWindow(p, pl);
     return parryWindowOpen(pl);
@@ -8589,11 +8779,15 @@ import {
         continue;
       }
       if (heldGuestParryOk(p, pl) && isProjectileParryable(p)) {
+        if (Number.isFinite(ph.hitX) && Number.isFinite(ph.hitY)) {
+          p.x = ph.hitX;
+          p.y = ph.hitY;
+        }
         reflectProjectileFromParry(p, pl);
         continue;
       }
       if (state.time >= ph.until) {
-        commitProjectileHit(p, pl, ph.viaBubble);
+        commitProjectileHit(p, pl, Boolean(ph.viaBubble && pl.shieldActive));
       }
     }
     if (state.parryHitLog.length) {
@@ -8601,19 +8795,27 @@ import {
     }
   }
 
-  function fireParryWave(angle, pl = player) {
+  let localClientProjCounter = 0;
+  function fireParryWave(angle, pl = player, opts = null) {
     pl.empowered = false;
     pl._localEmpowerChangeAt = performance.now();
     addShake(2.5);
+    const isGuestOwnSpawn = Boolean(net.active && !net.isHost && pl === player);
+    const cpid =
+      opts?.cpid ||
+      (isGuestOwnSpawn ? `cp_${pl.slot ?? 0}_${++localClientProjCounter}` : null);
+    const ox = Number.isFinite(opts?.originX) ? opts.originX : pl.x + Math.cos(angle) * 24;
+    const oy = Number.isFinite(opts?.originY) ? opts.originY : pl.y + Math.sin(angle) * 24;
     const waveProj = {
       kind: 'crimson_wave',
       friendly: true,
       attacker: pl,
       ownerSlot: pl.slot ?? 0,
+      clientProjId: cpid,
       pierce: true,
       hitIds: new Set(),
-      x: pl.x + Math.cos(angle) * 24,
-      y: pl.y + Math.sin(angle) * 24,
+      x: ox,
+      y: oy,
       vx: Math.cos(angle) * 620,
       vy: Math.sin(angle) * 620,
       angle,
@@ -8623,10 +8825,12 @@ import {
       life: 0.95,
       maxLife: 0.95
     };
-    if (net.active && !net.isHost && pl === player) {
-      waveProj._localPreviewBornAt = performance.now();
+    if (isGuestOwnSpawn) {
+      waveProj._localPredicted = true;
+      waveProj._localBornAt = performance.now();
     }
     state.projectiles.push(waveProj);
+    return waveProj;
   }
 
   const MAX_IAIJUTSU_TRAILS = 16;
@@ -8843,8 +9047,9 @@ import {
       0.34
     );
 
+    let spawnedWave = null;
     if (wasEmpowered) {
-      fireParryWave(angle, player);
+      spawnedWave = fireParryWave(angle, player);
     }
 
     if (net.active && state.mode === 'playing') {
@@ -8852,7 +9057,10 @@ import {
         x: round1(player.x),
         y: round1(player.y),
         angle: round3(angle),
-        empowered: wasEmpowered
+        empowered: wasEmpowered,
+        cpid: spawnedWave?.clientProjId || undefined,
+        px: spawnedWave ? round1(spawnedWave.x) : undefined,
+        py: spawnedWave ? round1(spawnedWave.y) : undefined
       });
     }
 
@@ -8969,8 +9177,9 @@ import {
       0.38
     );
 
+    let spawnedWave = null;
     if (wasEmpowered) {
-      fireParryWave(angle, player);
+      spawnedWave = fireParryWave(angle, player);
     }
 
     if (net.active && state.mode === 'playing') {
@@ -8980,7 +9189,10 @@ import {
         angle: round3(angle),
         stage: stageNum,
         flipY: player.slashFlip,
-        empowered: wasEmpowered
+        empowered: wasEmpowered,
+        cpid: spawnedWave?.clientProjId || undefined,
+        px: spawnedWave ? round1(spawnedWave.x) : undefined,
+        py: spawnedWave ? round1(spawnedWave.y) : undefined
       });
     }
 
@@ -9096,8 +9308,9 @@ import {
       0.42
     );
 
+    let spawnedWave = null;
     if (wasEmpowered) {
-      fireParryWave(angle, player);
+      spawnedWave = fireParryWave(angle, player);
     }
 
     if (net.active && state.mode === 'playing') {
@@ -9110,7 +9323,10 @@ import {
         ratio: round2(ratio),
         dist: dashDist,
         dur: round3(dashDur),
-        empowered: wasEmpowered
+        empowered: wasEmpowered,
+        cpid: spawnedWave?.clientProjId || undefined,
+        px: spawnedWave ? round1(spawnedWave.x) : undefined,
+        py: spawnedWave ? round1(spawnedWave.y) : undefined
       });
     }
 
@@ -9884,7 +10100,11 @@ import {
       player.hpTrail = lerp(player.hpTrail, 0, Math.min(1, dt * 5));
     }
 
-    // Tick remote co-op peers (60fps dead-reckoning + blending when net.active; local entity simulation otherwise)
+    if (net.active && !net.isHost) {
+      stepLocalPlayerReconciliation(player, dt, ARENA, resolveArenaBoundsAndPillarsModule);
+    }
+
+    // Tick remote co-op peers (60fps buffered interpolation when net.active; local entity simulation otherwise)
     for (let pi = 0; pi < state.players.length; pi++) {
       const peer = state.players[pi];
       if (!peer || peer === player) continue;
@@ -10010,7 +10230,9 @@ import {
                 ignoreWaveScale: sp.ignoreWaveScale !== false,
                 partyHpApplied: sp.partyHpApplied !== false,
                 isBossMinion: Boolean(sp.isBossMinion),
-                summonerBossId: sp.summonerBossId || null
+                summonerBossId: sp.summonerBossId || null,
+                isSummonedMinion: Boolean(sp.isSummonedMinion),
+                summonerId: sp.summonerId || null
               }
             );
             spawnPixels(
@@ -10352,6 +10574,12 @@ import {
           state.waveIndex++;
           beginWave(state.waveIndex);
           if (net.active && net.isHost) {
+            for (const pl of state.players) {
+              if (pl && pl !== player) {
+                pl._ackX = pl.x;
+                pl._ackY = pl.y;
+              }
+            }
             net.sendCombatEvent('wave_clear', {
               wavesCleared: state.wavesCleared,
               clearTimeMs: state.lastWaveClearTimeMs,
@@ -10372,8 +10600,12 @@ import {
         }
       }
     } else {
-      // Co-op Peer Simulation Tick: 60fps World Entity Interpolation + Trails + Status Display Countdown
-      interpolateWorldEntities(state, dt);
+      // Co-op Peer Simulation Tick: 60fps ~100ms Buffered World Entity Interpolation + Trails + Status Countdown
+      if (net.worldSnapBuffer.entries.length > 0) {
+        net.worldSnapBuffer.stepAndApply(state, dt, guestWorldBufferHooks);
+      } else {
+        interpolateWorldEntities(state, dt);
+      }
       for (let i = 0; i < state.projectiles.length; i++) {
         const pr = state.projectiles[i];
         if (pr && !pr.dead) updateProjectileTrail(pr, dt);
@@ -13669,14 +13901,69 @@ import {
       flinchOy = Math.round(Math.sin(fAng) * fMag);
     }
 
-    const ix = Math.round(e.x) + flinchOx;
-    const iy = Math.round(e.y) + flinchOy;
-    drawPixelShadow(Math.round(e.x), Math.round(e.y) + (e.isBoss ? 14 : 8), e.isBoss ? 26 : 13, e.isBoss ? 10 : 5);
+    const inWindup =
+      (typeof e.aiState === 'string' && e.aiState.includes('windup')) ||
+      e.aiState === 'leap_crouch' ||
+      e.aiState === 'blink_pre';
+
+    // Distinct per-melee-attack windup poses (coiled lunge, sideways sweep cock,
+    // overhead slam heave, alternating multi-combo stance, braced bull-charge vibration)
+    let poseOx = 0;
+    let poseOy = 0;
+    let slamLiftPx = 0;
+    const meleeAtk = e.meleeAttackType || '';
+    if (inWindup && meleeAtk) {
+      const wDur = e.windupDuration > 0 ? e.windupDuration : 0.5;
+      const wProg = clamp(1 - (e.aiTimer || 0) / wDur, 0, 1);
+      const sAng = Number.isFinite(e.strikeAngle)
+        ? e.strikeAngle
+        : (e.facing || 1) >= 0
+        ? 0
+        : Math.PI;
+      if (meleeAtk === 'lunge') {
+        poseOx = -Math.round(Math.cos(sAng) * (2 + wProg * 5));
+        poseOy = -Math.round(Math.sin(sAng) * (1 + wProg * 3)) + 2;
+      } else if (meleeAtk === 'wide_sweep') {
+        const dir = e.sweepDir === -1 ? -1 : 1;
+        const perpA = sAng - Math.PI * 0.5 * dir;
+        poseOx = Math.round(Math.cos(perpA) * (2 + wProg * 5));
+        poseOy = Math.round(Math.sin(perpA) * (2 + wProg * 4)) - 1;
+      } else if (meleeAtk === 'ground_slam') {
+        slamLiftPx = Math.round(3 + wProg * 9);
+      } else if (meleeAtk === 'multi_combo') {
+        const step = Math.max(1, e.meleeComboStep || 1);
+        const total = Math.max(step, e.meleeComboTotal || 3);
+        if (step >= total) {
+          poseOx = -Math.round(Math.cos(sAng) * 4);
+          poseOy = 2;
+        } else {
+          const leanSide = step % 2 === 1 ? -1 : 1;
+          const perpA = sAng + Math.PI * 0.5 * leanSide;
+          poseOx = Math.round(Math.cos(perpA) * 4);
+          poseOy = Math.round(Math.sin(perpA) * 3);
+        }
+      } else if (meleeAtk === 'charge') {
+        const jitter = (Math.floor(state.time * 32) % 2 === 0 ? 1 : -1) * 2;
+        const perpA = sAng + Math.PI * 0.5;
+        poseOx = -Math.round(Math.cos(sAng) * 4) + Math.round(Math.cos(perpA) * jitter);
+        poseOy = -Math.round(Math.sin(sAng) * 2) + Math.round(Math.sin(perpA) * jitter) + 2;
+      }
+    }
+
+    const ix = Math.round(e.x) + flinchOx + poseOx;
+    const iy = Math.round(e.y) + flinchOy + poseOy;
+    const shadowScale = slamLiftPx > 0 ? clamp(1 - slamLiftPx * 0.025, 0.72, 1) : 1;
+    drawPixelShadow(
+      Math.round(e.x),
+      Math.round(e.y) + (e.isBoss ? 14 : 8),
+      Math.round((e.isBoss ? 26 : 13) * shadowScale),
+      Math.round((e.isBoss ? 10 : 5) * shadowScale)
+    );
 
     const isFloatingBoss =
       e.bossKind === 'archon' || e.type === 'boss_sovereign' || e.type === 'midboss_prior';
     const floatBob = isFloatingBoss ? Math.round(Math.sin((e.animTime || 0) * 4) * 3) : 0;
-    const footY = iy + (e.isBoss ? 14 : 8) - Math.round(e.z || 0) + floatBob;
+    const footY = iy + (e.isBoss ? 14 : 8) - Math.round(e.z || 0) - slamLiftPx + floatBob;
     let group;
     let idx;
 
@@ -13694,13 +13981,18 @@ import {
     const invulnWardFlash =
       isBossInvulnerable(e) &&
       ((e.immuneFlashTimer || 0) > 0.13 || Math.floor(state.time * 10) % 8 === 0);
-    const spr = e.hurtFlash > 0 || invulnWardFlash
-      ? atlas.tinted[group].white[idx]
-      : e.unblockableMove && Math.floor(state.time * 16) % 2 === 0
-      ? atlas.tinted[group].violet[idx]
-      : e.spriteTint && atlas.tinted[group]?.[e.spriteTint]?.[idx]
-      ? atlas.tinted[group][e.spriteTint][idx]
-      : atlas.frames[group][idx];
+    const meleePoseFlash =
+      inWindup &&
+      ((meleeAtk === 'charge' && Math.floor(state.time * 18) % 3 === 0) ||
+        (meleeAtk === 'ground_slam' && (e.aiTimer || 0) < 0.18 && Math.floor(state.time * 24) % 2 === 0));
+    const spr =
+      e.hurtFlash > 0 || invulnWardFlash || (e.shieldBlockFlash || 0) > 0.14 || meleePoseFlash
+        ? atlas.tinted[group].white[idx]
+        : (e.unblockableMove || e.aiState === 'summon_windup') && Math.floor(state.time * 16) % 2 === 0
+        ? atlas.tinted[group].violet[idx]
+        : e.spriteTint && atlas.tinted[group]?.[e.spriteTint]?.[idx]
+        ? atlas.tinted[group][e.spriteTint][idx]
+        : atlas.frames[group][idx];
     const spawnAlpha =
       e.spawnTimer > 0 ? clamp(1 - e.spawnTimer / (e.maxSpawnTimer || 0.5), 0.25, 1) : 1;
     drawAnchoredSprite(spr, ix, footY, e.spriteScale || 2, e.facing || 1, spawnAlpha);
@@ -13722,11 +14014,6 @@ import {
       }
     }
 
-    const inWindup =
-      (typeof e.aiState === 'string' && e.aiState.includes('windup')) ||
-      e.aiState === 'leap_crouch' ||
-      e.aiState === 'blink_pre';
-
     if (e.unblockableMove) {
       const gx = ix + (e.facing || 1) * 24;
       const gy = footY - 62;
@@ -13745,7 +14032,7 @@ import {
       ctx.fillRect(gx - 1, gy - arm, 2, arm * 2);
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(gx - 2, gy - 2, 4, 4);
-    } else if (inWindup) {
+    } else if (inWindup && !meleeAtk && e.aiState !== 'summon_windup') {
       ctx.font = '12px "SanctumPixel", monospace';
       ctx.textAlign = 'center';
       const isHeavyWarn = e.tier === 'heavy' || e.tier === 'aoe' || (e.tokenHeld || 0) >= 1.5;
@@ -15491,6 +15778,12 @@ import {
     ENEMY_IDS,
     WARDEN_IDS,
     BOSS_IDS,
+    ENEMY_ROLES,
+    MELEE_ATTACK_TYPES,
+    getEnemyRole,
+    getMeleeAttackShape,
+    isEntityInMeleeAttackShape,
+    summarizeWaveRoleMix,
     BOSS_PER_HIT_CAP_FRAC,
     BOSS_INVULN_DURATION,
     computeBossPartyHpScale,
@@ -15525,9 +15818,16 @@ import {
     sanitizeCallsign,
     normalizeRoomCode,
     parseRoomCodeFromUrl,
+    parseNetSimFromUrl,
+    INTERP_BUFFER_MS,
     buildShareableRoomUrl,
+    resetPlayerPredictionState,
+    reconcileLocalPlayerPosition,
+    stepLocalPlayerReconciliation,
     serializeLocalPlayerState,
     serializeWorldSnapshot,
+    encodeDeltaWorldSnapshot,
+    decodeDeltaWorldSnapshot,
     reconcileWorldSnapshot,
     handleCoopRunStarted,
     handleInboundPeerAction,
